@@ -2,13 +2,12 @@
 
 **[English](README.en.md)**
 
-Port nativo, não oficial e gratuito, da versão de PlayStation 2 de *beatmania IIDX 16 EMPRESS + PREMIUM BEST*
+Port nativo, não oficial da versão de PlayStation 2 de *beatmania IIDX 16 EMPRESS + PREMIUM BEST*
 (SLPM-55221, disco 1.02) para o **PS Vita**, com suporte ao mod
 [EMPRESS MEGAMIX](https://github.com/marysiamzawka/empress-megamix).
 
 O código do jogo é traduzido para C no seu computador, a partir do **seu próprio disco**, e compilado junto com uma
-camada que faz o papel do hardware do PS2. Não é um emulador: o resultado é um aplicativo do Vita (VPK).
-
+camada que faz o papel do hardware do PS2.
 > **Este repositório não contém nada do jogo**: nem arquivos, nem código traduzido, nem VPK pronto. Você precisa de
 > uma cópia sua, do disco que você possui. Por favor, não peça nem publique arquivos do jogo aqui.
 
