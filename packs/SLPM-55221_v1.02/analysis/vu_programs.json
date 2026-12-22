@@ -1,0 +1,239 @@
+[
+ {
+  "idx": 0,
+  "addr": "002341ec",
+  "packets": 1,
+  "instrs": 140,
+  "span_instr": 140,
+  "bytes": 1120,
+  "sha1": "df333ab037",
+  "dup_of": null,
+  "unit": "VU1",
+  "XGKICK": 1,
+  "XTOP": 1,
+  "XITOP": 0,
+  "EFU": 0,
+  "MFP_WAITP": 0,
+  "DIV/SQRT/RSQRT": 1,
+  "CLIP": 0,
+  "FCAND/FCGET..": 0,
+  "FMAND..": 0,
+  "FSAND..": 0,
+  "RNG": 0,
+  "branches": 7,
+  "Ebits": 2,
+  "Mbits": 0,
+  "Dbits": 0,
+  "Tbits": 0,
+  "Ibits(LOI)": 0,
+  "ITOF/FTOI": 3,
+  "top": [
+   [
+    "NOP",
+    111
+   ],
+   [
+    "MOVE",
+    78
+   ],
+   [
+    "LQI",
+    24
+   ],
+   [
+    "ISUBIU",
+    6
+   ],
+   [
+    "IADDIU",
+    5
+   ],
+   [
+    "MTIR",
+    5
+   ],
+   [
+    "MADDAy",
+    4
+   ],
+   [
+    "MULAx",
+    3
+   ],
+   [
+    "MADDAz",
+    3
+   ],
+   [
+    "MADDw",
+    3
+   ],
+   [
+    "MUL",
+    3
+   ],
+   [
+    "MR32",
+    3
+   ]
+  ]
+ },
+ {
+  "idx": 1,
+  "addr": "002346bc",
+  "packets": 1,
+  "instrs": 91,
+  "span_instr": 91,
+  "bytes": 728,
+  "sha1": "f1c1b0ff42",
+  "dup_of": null,
+  "unit": "VU1",
+  "XGKICK": 1,
+  "XTOP": 1,
+  "XITOP": 0,
+  "EFU": 0,
+  "MFP_WAITP": 0,
+  "DIV/SQRT/RSQRT": 1,
+  "CLIP": 0,
+  "FCAND/FCGET..": 0,
+  "FMAND..": 0,
+  "FSAND..": 0,
+  "RNG": 0,
+  "branches": 6,
+  "Ebits": 2,
+  "Mbits": 0,
+  "Dbits": 0,
+  "Tbits": 0,
+  "Ibits(LOI)": 0,
+  "ITOF/FTOI": 3,
+  "top": [
+   [
+    "NOP",
+    82
+   ],
+   [
+    "MOVE",
+    37
+   ],
+   [
+    "LQI",
+    22
+   ],
+   [
+    "IADDIU",
+    7
+   ],
+   [
+    "ISUBIU",
+    6
+   ],
+   [
+    "MTIR",
+    5
+   ],
+   [
+    "SQI",
+    3
+   ],
+   [
+    "IBGEZ",
+    3
+   ],
+   [
+    "MULq",
+    2
+   ],
+   [
+    "FTOI0",
+    2
+   ],
+   [
+    "IBLEZ",
+    2
+   ],
+   [
+    "XTOP",
+    1
+   ]
+  ]
+ },
+ {
+  "idx": 2,
+  "addr": "002349ac",
+  "packets": 3,
+  "instrs": 638,
+  "span_instr": 638,
+  "bytes": 5104,
+  "sha1": "d89bad8b73",
+  "dup_of": null,
+  "unit": "VU1",
+  "XGKICK": 3,
+  "XTOP": 2,
+  "XITOP": 0,
+  "EFU": 0,
+  "MFP_WAITP": 0,
+  "DIV/SQRT/RSQRT": 3,
+  "CLIP": 5,
+  "FCAND/FCGET..": 8,
+  "FMAND..": 0,
+  "FSAND..": 0,
+  "RNG": 0,
+  "branches": 63,
+  "Ebits": 3,
+  "Mbits": 0,
+  "Dbits": 1,
+  "Tbits": 0,
+  "Ibits(LOI)": 3,
+  "ITOF/FTOI": 8,
+  "top": [
+   [
+    "NOP",
+    517
+   ],
+   [
+    "MOVE",
+    263
+   ],
+   [
+    "IADDIU",
+    77
+   ],
+   [
+    "LQI",
+    55
+   ],
+   [
+    "LQ",
+    28
+   ],
+   [
+    "SQ",
+    28
+   ],
+   [
+    "BAL",
+    19
+   ],
+   [
+    "MADDAy",
+    16
+   ],
+   [
+    "ISWR",
+    16
+   ],
+   [
+    "IBNE",
+    15
+   ],
+   [
+    "MULAx",
+    15
+   ],
+   [
+    "MADDAz",
+    15
+   ]
+  ]
+ }
+]

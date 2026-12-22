@@ -1,0 +1,189 @@
+/* hooks.def - the guest functions this pack hooks or traces.
+ *
+ *   HOOK(addr, name)                 the translated function at addr is renamed fn_<addr>__guest; every call reaches
+ *                                    the HLE function of that name (hle/core: Sony library functions such as
+ *                                    sceSifCallRpc, scePadRead, sceMcOpen, write, DelayThread; or a function of the
+ *                                    pack's own modules, HLE_FN(name)), which may call the original (GUEST_FN(name))
+ *   TRACE(addr, name, flags)         the original runs inside a call-log wrapper; flags 1 = milestone on the first
+ *                                    call and return, 8 = 64-bit a0 / a1 / v0 / f0 of the first calls; other bits go
+ *                                    to the pack's hle_pack_trace
+ *   HOOK_OV(ov, addr, name)          the same for a function of code overlay ov
+ *   TRACE_OV(ov, addr, name, flags)
+ * Addresses: 8 lowercase hex digits. Names are C identifiers, unique in the file. Translate again after a change:
+ * hooked functions get different argument rules (ps2rc/pipeline/translate.py psp_rules).
+ * The names the core implements are the HLE_SCE(...) definitions in hle/core/*.c; a name it uses that this list
+ * does not bind is simply not hooked.
+ */
+
+/* ---- examples
+HOOK(00100f00, write)
+HOOK(00100f08, DelayThread)
+TRACE(00100e00, my_main_loop, 1)
+*/
+
+/* ---- libkernel start-up: searches the PS2 kernel for two code patterns (FindAddress) to locate a routine to
+   patch. There is no PS2 kernel under HLE: skipped (src/pack_main.c) */
+HOOK(00119048, kernel_pattern_scan)
+
+/* ---- kernel-mode store helper (mtc0 Status ERL, sw, mtc0 ErrorEPC, eret): its callers write the EE Timer 2
+   registers. Replaced by one store through the register model (src/pack_main.c) */
+HOOK(00119710, kernel_store_word)
+
+/* ==== BEGIN sce hooks (aplicar_hooks_sce.py from analysis/sce_matches.json - regenerated, do not edit) ==== */
+/* Sony library functions the PS2RC core implements by name, at the addresses sce_sigscan.py found (111). */
+/* ---- libgraph */
+HOOK(001004f0, sceGsResetGraph)
+HOOK(00100690, sceGsResetPath)
+HOOK(00101080, sceGsSyncV)
+HOOK(00101118, sceGsSyncPath)
+/* ---- libkernl */
+HOOK(0010f228, write)
+HOOK(0010f2a8, read)
+HOOK(0010f4b0, _sceSDC)
+HOOK(0010f5f0, _sceIDC)
+HOOK(0010fa38, InitThread)
+HOOK(0010fb28, iWakeupThread)
+HOOK(0010fbc0, iRotateThreadReadyQueue)
+HOOK(0010fc40, iSuspendThread)
+HOOK(0010fcd8, DelayThread)
+HOOK(0010fda0, StartThread)
+HOOK(00111c48, sceSifInitCmd)
+HOOK(00111f30, sceSifAddCmdHandler)
+HOOK(00112130, sceSifSendCmd)
+HOOK(00112170, isceSifSendCmd)
+HOOK(001123a8, sceSifInitRpc)
+HOOK(00112b50, sceSifBindRpc)
+HOOK(00112d30, sceSifCallRpc)
+HOOK(00112f30, sceSifCheckStatRpc)
+HOOK(00113c70, sceFsInit)
+HOOK(00113f08, sceFsReset)
+HOOK(00114170, sceOpen)
+HOOK(00114400, sceClose)
+HOOK(00114578, sceLseek)
+HOOK(001147b8, sceRead)
+HOOK(00114a28, sceWrite)
+HOOK(00114ce8, sceIoctl)
+HOOK(001159d0, sceDopen)
+HOOK(00115d58, sceGetstat)
+HOOK(001167d8, sceLseek64)
+HOOK(00117098, sceSifInitIopHeap)
+HOOK(00117120, sceSifAllocIopHeap)
+HOOK(001172a8, sceSifLoadIopHeap)
+HOOK(00117778, sceSifLoadFileReset)
+HOOK(001177b0, _sceSifLoadModuleBuffer)
+HOOK(00117dc0, _sceSifLoadModule)
+HOOK(00118348, sceSifResetIop)
+HOOK(001184a0, sceSifIsAliveIop)
+HOOK(001184c8, sceSifSyncIop)
+HOOK(00118518, sceSifRebootIop)
+HOOK(00119158, _InitSys)
+HOOK(00119558, Exit)      /* ambiguous match, accepted: see aplicar_hooks_sce.py */
+HOOK(0011a008, iGetTimerSystemTime)
+HOOK(0011a058, GetTimerSystemTime)
+HOOK(0011ab90, SetTimerAlarm)
+HOOK(0011acc0, iSetTimerAlarm)
+HOOK(0011adb0, ReleaseTimerAlarm)
+HOOK(0011ae58, iReleaseTimerAlarm)
+/* ---- libpad */
+HOOK(0011b130, scePadInit)
+HOOK(0011b2c8, scePadInit2)
+HOOK(0011b3c0, scePadEnd)
+HOOK(0011b588, scePadPortOpen)
+HOOK(0011b770, scePadPortClose)
+HOOK(0011b980, scePadGetFrameCount)
+HOOK(0011b9d8, scePadRead)
+HOOK(0011ba50, scePadGetState)
+HOOK(0011bb00, scePadSetReqState)
+HOOK(0011bbb8, scePadGetReqState)
+HOOK(0011bc48, scePadInfoAct)
+HOOK(0011bd60, scePadInfoComb)
+HOOK(0011be78, scePadInfoMode)
+HOOK(0011bfb0, scePadSetMainMode)
+HOOK(0011c068, scePadSetActDirect)
+HOOK(0011c130, scePadSetActAlign)
+HOOK(0011c208, scePadGetButtonMask)
+HOOK(0011c2b8, scePadSetButtonInfo)
+HOOK(0011c368, scePadInfoPressMode)
+HOOK(0011c3e8, scePadEnterPressMode)
+HOOK(0011c440, scePadExitPressMode)
+HOOK(0011c498, scePadSetVrefParam)
+HOOK(0011c568, scePadGetPortMax)
+HOOK(0011c5d0, scePadGetSlotMax)
+HOOK(0011c638, scePadGetModVersion)
+HOOK(0011c6a0, scePadSetWarningLevel)
+HOOK(0011c708, scePadSetDmaCallback)
+/* ---- libcdvd */
+HOOK(0011c860, sceCdCallback)
+HOOK(0011cd18, sceCdPOffCallback)
+HOOK(0011ce68, sceCdLayerSearchFile)
+HOOK(0011d2e0, sceCdNcmdDiskReady)
+HOOK(0011d378, sceCdSync)
+HOOK(0011d418, sceCdSyncS)
+HOOK(0011d690, sceCdInit)
+HOOK(0011d978, sceCdDiskReady_old)
+HOOK(0011db90, sceCdDiskReady)
+HOOK(0011e0f8, sceCdMmode)
+HOOK(0011e1f0, sceCdReadClock)
+/* ---- libmc */
+HOOK(0011e790, sceMcInit)
+HOOK(0011ea28, sceMcEnd)
+HOOK(0011eba8, sceMcGetSlotMax)
+HOOK(0011ec68, sceMcOpen)
+HOOK(0011ed90, sceMcMkdir)
+HOOK(0011edc8, sceMcClose)
+HOOK(0011ee88, sceMcSeek)
+HOOK(0011f018, sceMcRead)
+HOOK(0011f130, sceMcWrite)
+HOOK(0011f2a8, sceMcSync)
+HOOK(0011f3c8, sceMcGetInfo)
+HOOK(0011f548, sceMcUdCheckNewCard)
+HOOK(0011f5b8, sceMcGetDir)
+HOOK(0011f8d8, sceMcFormat)
+HOOK(0011f9a8, sceMcDelete)
+HOOK(0011fac8, sceMcFlush)
+HOOK(0011fb88, sceMcSetFileInfo)
+HOOK(0011fd58, sceMcRename)
+HOOK(0011feb0, sceMcUnformat)
+HOOK(0011ff80, sceMcGetEntSpace)
+/* ---- libc */
+HOOK(0012ad48, memcpy)
+HOOK(0012af00, memset)
+/* ==== END sce hooks ==== */
+
+/* ---- the main loop (fn_00151980): first call after the frame wait */
+TRACE(00139a20, bm_frame, 1)
+
+/* ---- libvu0, stubbed by the translator: replaced in src/pack_main.c */
+HOOK(00102690, sceVu0OuterProduct)
+HOOK(00102770, sceVu0Normalize)          /* libvu0, stubbed by the translator: src/pack_main.c */
+HOOK(00102928, sceVu0DivVector)          /* libvu0, stubbed by the translator: src/pack_main.c */
+HOOK(00102998, sceVu0DivVectorXYZ)          /* libvu0, stubbed by the translator: src/pack_main.c */
+HOOK(00102d68, sceVu0FTOI4Vector)          /* libvu0, stubbed by the translator: src/pack_main.c */
+HOOK(00102db8, sceVu0FTOI0Vector)          /* libvu0, stubbed by the translator: src/pack_main.c */
+HOOK(00102e08, sceVu0ITOF4Vector)          /* libvu0, stubbed by the translator: src/pack_main.c */
+HOOK(00102e58, sceVu0ITOF0Vector)          /* libvu0, stubbed by the translator: src/pack_main.c */
+
+/* ---- MOVIE-SKIP (aplicar_pular_videos.py): libmpeg sceMpegIsEnd answers 'ended' - the movies are skipped
+   (no IPU under PS2RC; src/pack_main.c) */
+HOOK(00109928, mpeg_is_end_skip)
+
+/* ---- VU0-ROT (aplicar_vu0_rot.py): libvu0 rotation matrices in C (they call _sceVu0ecossin, VU0 macro code) */
+HOOK(00102f78, sceVu0RotMatrixZ)
+HOOK(00103068, sceVu0RotMatrixX)
+HOOK(00103160, sceVu0RotMatrixY)
+
+/* ---- BGA-SKIP (aplicar_bga.py): the BGA manager starts 'playing' without decoded frames when the movie
+   was skipped (src/pack_main.c) */
+HOOK(00133d40, bga_queue_empty)
+
+/* ---- VU1-SKIP (aplicar_perf5.py): fn_00149400 builds the VIF1 / VU1 packets of menu items; the model drops VIF1
+   data, so only its object-state writes are kept (src/pack_main.c; cfg bm_vu1=1 = the original) */
+HOOK(00149400, bm_vu1_packet)
+
+/* ---- LZSS-NATIVE (aplicar_perf6.py): the game's LZSS decompressor in C (screen-load hitch; src/pack_main.c;
+   cfg bm_lzss=0 = the original) */
+HOOK(001361e0, bm_lzss)
+TRACE(001df410, dbg_bar, 16)
+TRACE(001e0050, dbg_bar2, 16)
+TRACE(0021b230, dbg_list, 16)
+TRACE(00135720, dbg_spr, 16)

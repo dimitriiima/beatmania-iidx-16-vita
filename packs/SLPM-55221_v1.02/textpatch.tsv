@@ -1,0 +1,2 @@
+# HEAP-RAM (aplicar_heap_ram.py): the heap manager's RAM size 32 MB -> the PS2RC RAM end
+fn_00152dc0	c->r[4].d[0] = SX32(0x2000000u);	c->r[4].d[0] = SX32(0x1bb0000u);

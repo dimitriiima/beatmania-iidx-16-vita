@@ -1,0 +1,36 @@
+# Nada feito a partir do jogo entra aqui (LICENSE, secao 2(d)) / nothing made from the game belongs here
+*.iso
+*.ISO
+*.bin
+*.cue
+*.chd
+*.elf
+*.ELF
+*.irx
+*.IRX
+*.DAT
+*.dat
+SLPM_*
+*.vpk
+*.velf
+*.suprx
+*.skprx
+EBOOT*
+sddrv_gen.h
+mmx_vu1_gen.c
+trans/
+trans_megamix/
+work/
+discs/
+memcard/
+sce_sys/
+# maquina local / local machine
+local.toml
+*.log
+*.cfg
+!docs/*.cfg
+readcache.lst
+__pycache__/
+*.pyc
+*_orig
+*.bak

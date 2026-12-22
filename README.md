@@ -1,0 +1,74 @@
+# Beatmania IIDX 16 Vita
+
+**[English](README.en.md)**
+
+Port nativo, não oficial e gratuito, da versão de PlayStation 2 de *beatmania IIDX 16 EMPRESS + PREMIUM BEST*
+(SLPM-55221, disco 1.02) para o **PS Vita**, com suporte ao mod
+[EMPRESS MEGAMIX](https://github.com/marysiamzawka/empress-megamix).
+
+O código do jogo é traduzido para C no seu computador, a partir do **seu próprio disco**, e compilado junto com uma
+camada que faz o papel do hardware do PS2. Não é um emulador: o resultado é um aplicativo do Vita (VPK).
+
+> **Este repositório não contém nada do jogo**: nem arquivos, nem código traduzido, nem VPK pronto. Você precisa de
+> uma cópia sua, do disco que você possui. Por favor, não peça nem publique arquivos do jogo aqui.
+
+## Estado atual
+
+Testado em um PS Vita real, com o MEGAMIX.
+
+| Parte | Estado |
+|---|---|
+| Menus, seleção de música e partidas a 60 fps | funciona |
+| Som e músicas | funciona |
+| Vídeos de fundo (240x240 e 480x480) | funciona |
+| Fundos animados dos menus (VU1) | funciona |
+| MOD MENU e opções que continuam salvas | funciona |
+| Quick Retry (modo FREE) | funciona |
+| Carregamento em segundo plano | funciona; ainda há engasgos curtos ao trocar de tela |
+| Salvar pontuações com o MEGAMIX | em verificação |
+| Recursos de áudio do MEGAMIX | em verificação |
+| Músicas de outros discos (MEGAMIX) | ainda não |
+| Compilar do zero só com este repositório | **ainda não** (veja abaixo) |
+
+## Controles no Vita
+
+| Botões | Ação |
+|---|---|
+| START + SELECT nos menus | menu do port (tela, filtro, painel traseiro, FPS, MOD MENU) |
+| START + SELECT segurados durante a música | sair da música |
+| ... e soltar só o SELECT (modo FREE) | recomeçar com outro RANDOM |
+| ... e soltar só o START (modo FREE) | recomeçar com a mesma ordem das notas |
+| CONTINUE com SELECT segurado, no resultado (modo FREE) | recomeçar com a mesma ordem das notas |
+
+## Como compilar
+
+As etapas ainda foram feitas aos poucos em uma única máquina (Windows, MSYS2 CLANG64) e estão sendo reunidas em um
+instalador. Por enquanto o repositório serve para ler, estudar e acompanhar. O que já está aqui:
+
+| Pasta | Conteúdo |
+|---|---|
+| `patches/` | mudanças no PS2RC v0.2.1: alvo do Vita, leituras em segundo plano, cache |
+| `packs/SLPM-55221_v1.02/` | suporte ao jogo original: desenho (GS → vitaGL), som, correções |
+| `packs/SLPM-55221_MEGAMIX/` | suporte ao mod: vídeos, VU1, opções, quick retry |
+| `vita/` | script que gera o VPK |
+| `tools/check_no_game_data.py` | recusa arquivos feitos a partir do jogo; roda a cada envio |
+
+## Créditos
+
+Based on PS2RC by SandstoneDev
+https://github.com/SandstoneDev/PS2RC
+Community: https://discord.gg/wV8x46ZTDu
+
+- **EMPRESS MEGAMIX**, de marysiamzawka e colaboradores (MIT).
+- **vitaGL** e **vitaShaRK**, de Rinnegatamante; **VitaSDK**.
+- **libmpeg2** (GPL v2), pela versão de komh.
+- Código do port escrito com a ajuda do Claude, da Anthropic.
+
+## Licença
+
+O código que vem do PS2RC, e as mudanças nele, seguem a [licença do PS2RC](LICENSE): código disponível, **sempre
+gratuito**, com crédito e sem dados de jogos. Os componentes de terceiros mantêm as próprias licenças: veja
+[NOTICE.md](NOTICE.md) e [THIRD_PARTY.md](THIRD_PARTY.md).
+
+Projeto de fãs, sem relação com a KONAMI, a Sony Interactive Entertainment, a SandstoneDev ou os autores do MEGAMIX, e
+sem o aval deles. *beatmania* e *BEMANI* são marcas da KONAMI; as demais marcas são de seus donos.
