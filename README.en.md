@@ -27,7 +27,7 @@ Tested on a real PS Vita, with MEGAMIX.
 | Loading in the background | works; short hitches remain when a screen changes |
 | Saving scores with MEGAMIX | works; in FREE mode also after each song (with the game's AUTOSAVE on) |
 | Shorter audio delay (MEGAMIX and the port) | works |
-| Songs from other discs (MEGAMIX) | not yet |
+| Songs from other discs (MEGAMIX) | works with chosen songs of PREMIUM BEST; the other discs are untested |
 | Building from scratch with this repository alone | **not yet** (see below) |
 
 ## Controls on the Vita
@@ -60,10 +60,11 @@ installer. For now this repository is for reading, studying and following along.
 
 | Folder | Contents |
 |---|---|
-| `patches/` | changes to PS2RC v0.2.1: Vita target, background reads, cache |
+| `patches/` | changes to PS2RC v0.2.1: Vita target, background reads, cache, translator fixes |
 | `packs/SLPM-55221_v1.02/` | support for the original game: drawing (GS → vitaGL), sound, fixes |
 | `packs/SLPM-55221_MEGAMIX/` | support for the mod: movies, VU1, options, quick retry |
 | `vita/` | the script that makes the VPK |
+| `tools/musicas/` | code that extracts chosen songs from your other IIDX discs |
 | `tools/check_no_game_data.py` | refuses files made from the game; runs on every push |
 
 ## Credits

@@ -3807,6 +3807,53 @@ index 6a5b5a9..837208e 100644
                      if code.inside(fl.target):
                          fn.tail_calls.add(fl.target)
                      ended_cleanly = True
+diff --git a/ps2rc/backend_c.py b/ps2rc/backend_c.py
+index 6e9afa9..5742118 100644
+--- a/ps2rc/backend_c.py
++++ b/ps2rc/backend_c.py
+@@ -1559,14 +1559,22 @@ def translate_function(img, start, addrs, jump_tables=None, func_starts=(), cach
+     return "\n".join(head) + "\n" + body + "\n}\n"
+ 
+ 
++JAL_ESCAPES = {}                                           # MEGAMIX-ESCAPE: hook start -> its `j` target in the caller
++
++
+ def _translate_body(img, start, addrs, jump_tables, func_starts, cache):
+     insns = {a: decode(img.word(a), a) for a in sorted(addrs)}
+     flows = {a: flow(i) for a, i in insns.items()}
+     labels = {fl.target for fl in flows.values() if fl.kind in ("branch", "jump") and fl.target in insns}
++    labels.update(JAL_ESCAPES[fl.target] for fl in flows.values()
++                  if fl.kind == "call" and fl.target in JAL_ESCAPES and JAL_ESCAPES[fl.target] in insns)
++    late = bool(insns) and min(insns) < start and start in insns    # MEGAMIX-ENTRY
++    if late:
++        labels.add(start)
+     for targets in jump_tables.values():
+         labels.update(t for t in targets if t in insns)
+     fused = _ufuse_pairs(insns, flows, labels) if cache and _v5("ufuse") and _v5("maskbase") else {}
+-    lines = []
++    lines = ["    goto L_%08x;" % start] if late else []
+     skip = set()
+ 
+     def leave(target, at):
+@@ -1610,6 +1618,9 @@ def _translate_body(img, start, addrs, jump_tables, func_starts, cache):
+                 t = fl.target
+                 lines.append("    %s %s /*FLUSH|%s=%08x*/ %s %s" % (W(31, "0x%08xull" % (a + 8)), ds_s, _xk("call", t),
+                                                                   t, _pcall(_call(t), t), _reload_after(t)))
++                if t in JAL_ESCAPES and JAL_ESCAPES[t] in insns:
++                    lines.append("    { extern uint32_t mmx_escape; if (mmx_escape == 0x%08xu) { mmx_escape = 0; goto L_%08x; } }"
++                                 % (JAL_ESCAPES[t], JAL_ESCAPES[t]))
+             elif k == "call_conditional":                  # bltzal/bgezal(l): link written whether taken or not
+                 t = fl.target
+                 if fl.likely:
+@@ -1626,6 +1637,8 @@ def _translate_body(img, start, addrs, jump_tables, func_starts, cache):
+                              % (R(fl.reg), link, ds_s, _pcall("%s(c, t_)" % _dispatch())))
+             elif k == "jump" and _j_goto(fl.target, insns):  # j into this function's own code (crt0 loops): goto
+                 lines.append("    { %s goto L_%08x; }" % (ds_s, fl.target))
++            elif k == "jump" and JAL_ESCAPES.get(start) == fl.target:
++                lines.append("    %s { extern uint32_t mmx_escape; mmx_escape = 0x%08xu; } /*FLUSH|ret*/ return;" % (ds_s, fl.target))
+             elif k == "jump":                              # j: tail call
+                 t = fl.target
+                 lines.append("    %s /*FLUSH|%s=%08x*/ %s; return;" % (ds_s, _xk("tail", t), t, _call(t)))
 diff --git a/ps2rc/config.py b/ps2rc/config.py
 index 29acf74..bd9b6a4 100644
 --- a/ps2rc/config.py
@@ -3850,10 +3897,10 @@ index 92d7c6b..5237632 100644
              elif a not in entries:
                  entries.add(a)
 diff --git a/ps2rc/pipeline/translate.py b/ps2rc/pipeline/translate.py
-index 23601a0..457d79b 100644
+index 23601a0..8dcdf6f 100644
 --- a/ps2rc/pipeline/translate.py
 +++ b/ps2rc/pipeline/translate.py
-@@ -541,13 +541,25 @@ def translate(p, variant, out, functions=None, use_exempt=False, overlays=False,
+@@ -541,14 +541,38 @@ def translate(p, variant, out, functions=None, use_exempt=False, overlays=False,
      rules = _PspRules(hooked_addresses(p.path("build.hooks"))) if psp_rules and variant != "v0" else None
      analyse = rules.analyse_program if rules else analyse_program
      disc = p.disc()
@@ -3879,5 +3926,18 @@ index 23601a0..457d79b 100644
 -        funcs = discover_functions(img, code, extra_seeds=[img.entry]).functions
 +        funcs = discover_functions(img, code, extra_seeds=seeds).functions
          fset = "discovered"
++    from ps2rc import backend_c as _be                      # MEGAMIX-ESCAPE
++    _be.JAL_ESCAPES.clear()
++    callers = {}
++    for f in funcs.values():
++        for t in f.calls:
++            callers.setdefault(t, []).append(f)
++    for f in funcs.values():
++        for t in f.tail_calls:
++            own = callers.get(f.start, [])
++            if t not in f.addrs and all(t in g.addrs for g in own) and any(t != g.start for g in own):
++                _be.JAL_ESCAPES[f.start] = t
++    say("jumps out of a call into the caller: %s" % (", ".join("%08x -> %08x" % x for x in sorted(_be.JAL_ESCAPES.items())) or "none"))
      stats = {"variant": variant, "functions": len(funcs), "guest_insns": sum(len(f.addrs) for f in funcs.values())}
      if fset != "discovered" or use_exempt:
+         stats["function_set"] = fset

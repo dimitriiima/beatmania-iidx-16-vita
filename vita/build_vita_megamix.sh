@@ -8,7 +8,8 @@ W=/c/ps2rc_work/work
 if [ ! -f "$W/trans_megamix/stats.json" ] || [ "$W/megamix/image.elf" -nt "$W/trans_megamix/stats.json" ] \
    || [ /c/ps2rc_work/packs/SLPM-55221_MEGAMIX/hooks.def -nt "$W/trans_megamix/stats.json" ] \
    || [ /c/ps2rc_work/packs/SLPM-55221_MEGAMIX/runtime_syms.txt -nt "$W/trans_megamix/stats.json" ] \
-   || [ ps2rc/analysis/functions.py -nt "$W/trans_megamix/stats.json" ]; then
+   || [ ps2rc/analysis/functions.py -nt "$W/trans_megamix/stats.json" ] || [ ps2rc/backend_c.py -nt "$W/trans_megamix/stats.json" ] \
+   || [ ps2rc/pipeline/translate.py -nt "$W/trans_megamix/stats.json" ]; then
   echo "traduzindo o jogo com o MEGAMIX ..."
   python3 ps2rc/pipeline/translate.py --pack SLPM-55221_MEGAMIX || exit 1
 fi
@@ -19,7 +20,7 @@ if [ ! -f "$G/src/mmx_vu1_gen.c" ] || [ "$W/megamix/image.elf" -nt "$G/src/mmx_v
     /c/ps2rc_work/packs/SLPM-55221_v1.02/analysis/vu_programs.json "$G/src/mmx_vu1_gen.c" \
     || { rm -f "$G/src/mmx_vu1_gen.c"; echo "(sem os programas nativos da VU1: o interpretador roda, mais lento)"; }
 fi
-export VPK_OUT=${VPK_OUT:-$HOME/Downloads}
+export VPK_OUT=${VPK_OUT:-$(cygpath "$USERPROFILE")/Downloads}
 export VITA_SCE_SYS=${VITA_SCE_SYS:-$G/sce_sys}              # icone e LiveArea do MEGAMIX
 export VITA_TITLE=${VITA_TITLE:-"beatmania IIDX 16 MEGAMIX"}
 export VITA_TITLE_ID=${VITA_TITLE_ID:-PSRC00017}

@@ -7,6 +7,9 @@
  * core's implementation with the (remapped) arguments. */
 #include "hle.h"
 
+/* MEGAMIX-ESCAPE: where a hook that gives up the call it is in wants its caller to go on (translated code) */
+uint32_t mmx_escape;
+
 #define MC_MID(name, core, frame)                                                                    \
     void hle_fn_##core(R5900Ctx *c);                                                                 \
     HLE_FN(name) { c->r[29].d[0] = (uint64_t)(int64_t)(int32_t)((uint32_t)c->r[29].d[0] + (frame)); \
