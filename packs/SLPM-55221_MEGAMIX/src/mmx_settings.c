@@ -7,7 +7,10 @@
  *     without a save on the memory card. They are kept here and in port_options.cfg (next to launcher.cfg), and put
  *     back after each function of the game that clears or loads them.
  *
- * ps2rc.cfg: mmx_keep_options = 0 turns 2 off. */
+ *  3. The profile is saved when the result of each FREE song is left (the launcher's "Autosave: after play"), as long as
+ *     AUTOSAVE is ON in the game. mmx_save_auto() keeps the game's own saves at the other exits too.
+ *
+ * ps2rc.cfg: mmx_keep_options = 0 turns 2 off, mmx_save_each_song = 0 turns 3 off. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +29,7 @@
 #define SKIN      0x7f6d20u
 #define GAS_ON    0x7f73e4u
 #define FAST_SLOW 0x7fab80u
+#define SAVE_POLICY 0x7fafb0u    /* vdisc.txt: save 1; 1 = also after each FREE song */
 #define PREFS_PTR 0x7945b8u      /* the game's option object: +4 4 play styles x 2 sides x 0x38, +1c4 the FREE commands */
 #define GRAPH_PTR 0x7945e0u      /* +4 score graph, +5 ghost type, +6 ghost on */
 #define MS_PTR    0x2ad328u      /* MUSIC SELECT state; +38 = 2: FREE */
@@ -38,6 +42,9 @@ void fn_00154ed0__guest(R5900Ctx *c);
 void fn_001783b0__guest(R5900Ctx *c);
 void fn_00178650__guest(R5900Ctx *c);
 void fn_007da318__guest(R5900Ctx *c);
+void fn_007e2a70__guest(R5900Ctx *c);
+void fn_007e0f38__guest(R5900Ctx *c);
+void fn_007e2500__guest(R5900Ctx *c);
 
 _Static_assert(sizeof(struct mm_control) == 260 && sizeof(struct cs_preferences) == 96, "MEGAMIX settings layout");
 
@@ -90,7 +97,43 @@ void mmx_settings_boot(void)
     }
     free(text);
     free(scratch);
+    const char *v = hle_cfg_get("mmx_save_each_song");
+    ww(SAVE_POLICY, !v || atoi(v) != 0);
 }
+
+/* ------------------------------------------------------------------ 3. saving */
+/* save_auto(): called once per frame until it returns non-zero. With the policy at 1 the mod drops every request that
+ * does not follow a song, so a change made in CUSTOMIZE alone would be lost: here the policy only decides whether the
+ * result screen saves. Unchanged data is still not written again. */
+HLE_FN(mmx_save_auto)
+{
+    static uint64_t f0;
+    static int active;
+    uint32_t policy = gw(SAVE_POLICY);
+    if (!active) { active = 1; f0 = hle_frame; }
+    ww(SAVE_POLICY, 0);
+    fn_007e2a70__guest(c);
+    ww(SAVE_POLICY, policy);
+    if ((uint32_t)c->r[2].d[0]) {
+        active = 0;
+        static int said;
+        if (hle_frame - f0 > 2 && said++ < 40) LOG("save: profile check and save took %u frames\n", (unsigned)(hle_frame - f0));
+    }
+}
+
+/* save_write(), save_load(): one memory card request or one look at its answer per frame, about 130 frames for a
+ * profile. The card is a folder here and answers at once: several steps per frame. They draw nothing. */
+static void steps(R5900Ctx *c, void (*fn)(R5900Ctx *))
+{
+    R5900Ctx in = *c;
+    for (int i = 0; i < 16; i++) {
+        if (i) *c = in;
+        fn(c);
+        if ((uint32_t)c->r[2].d[0]) return;
+    }
+}
+HLE_FN(mmx_save_write) { steps(c, fn_007e0f38__guest); }
+HLE_FN(mmx_save_load)  { steps(c, fn_007e2500__guest); }
 
 /* ------------------------------------------------------------------ 2. the game's options */
 #define NOPT (0x1c0 / 4)

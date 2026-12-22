@@ -339,6 +339,11 @@ static uint64_t g_last_real;
 
 #define RING_FRAMES 16384u                         /* 48 kHz stereo frames (~340 ms) */
 #define OUT_TARGET 2400u                           /* ring fill aimed at: 50 ms of 48 kHz */
+/* MEGAMIX-SNDLAT (Vita): during a song the ring is kept shorter, so a key is heard sooner. cfg snd_delay_ms = the
+   fill in a song (default 25; 50 = as everywhere else). When the sound still runs dry 3 times in a song, 5 ms are
+   added for the rest of the session. */
+static volatile uint32_t g_target = OUT_TARGET;
+static uint32_t g_song_target = 1200u;
 static int16_t g_ring[RING_FRAMES * 2];
 static volatile uint32_t g_wr, g_rd;              /* frame counters (single producer / single consumer) */
 static uint64_t g_underruns, g_overruns, g_cuts;
@@ -355,10 +360,11 @@ static void ring_put(const int16_t *s, uint32_t n)
         if (!n) return;
     }
     uint32_t used = g_wr - g_rd;
-    if (used + n > 3u * OUT_TARGET) {              /* SND-LATE: bursts never pile up latency */
+    const uint32_t most = 3u * g_target;
+    if (used + n > most) {                         /* SND-LATE: bursts never pile up latency */
         g_overruns++;
-        if (used >= 3u * OUT_TARGET) return;
-        n = 3u * OUT_TARGET - used;
+        if (used >= most) return;
+        n = most - used;
     }
     for (uint32_t i = 0; i < n; i++) {
         uint32_t k = (g_wr + i) % RING_FRAMES;
@@ -376,19 +382,31 @@ static void ring_put(const int16_t *s, uint32_t n)
 static void out_fill(int16_t *buf, int frames, int64_t base, uint32_t *frac_io, int *primed_io)
 {
     uint32_t frac = *frac_io;
+    const uint32_t target = g_target;
     uint32_t have = g_wr - g_rd;
-    if (have > 6u * OUT_TARGET) { g_rd = g_wr - OUT_TARGET; frac = 0; have = OUT_TARGET; g_cuts++; }
-    int64_t err = (int64_t)have - (int64_t)OUT_TARGET, adj = base * err / ((int64_t)OUT_TARGET * 50);
+    if (have > 6u * OUT_TARGET) { g_rd = g_wr - target; frac = 0; have = target; g_cuts++; }
+    int64_t err = (int64_t)have - (int64_t)target, adj = base * err / ((int64_t)target * 50);
     if (adj > base / 50) adj = base / 50;
     if (adj < -base / 50) adj = -base / 50;
     uint32_t step = (uint32_t)(base + adj);
     uint32_t need = (uint32_t)(((uint64_t)frames * step + frac) >> 16) + 2u;
-    if (!*primed_io && have < OUT_TARGET) have = 0;
+    if (!*primed_io && have < target) have = 0;
     if (have < need) {
-        if (*primed_io) g_underruns++;
-        *primed_io = 0;
         memset(buf, 0, (size_t)frames * 4u);
+        if (*primed_io) {                          /* what is left, faded out: no click */
+            g_underruns++;
+            int left = have < (uint32_t)frames ? (int)have : frames;
+            for (int i = 0; i < left; i++) {
+                uint32_t a = (g_rd + (uint32_t)i) % RING_FRAMES;
+                buf[i * 2] = (int16_t)(g_ring[a * 2] * (left - i) / left);
+                buf[i * 2 + 1] = (int16_t)(g_ring[a * 2 + 1] * (left - i) / left);
+            }
+            g_rd += (uint32_t)left;
+            frac = 0;
+        }
+        *primed_io = 0;
     } else {
+        const int fresh = !*primed_io;
         *primed_io = 1;
         for (int i = 0; i < frames; i++) {
             uint32_t k = frac >> 16, w = frac & 0xFFFF;
@@ -397,6 +415,11 @@ static void out_fill(int16_t *buf, int frames, int64_t base, uint32_t *frac_io, 
             buf[i * 2 + 1] = (int16_t)((g_ring[a * 2 + 1] * (int32_t)(65536 - w) + g_ring[b * 2 + 1] * (int32_t)w) >> 16);
             frac += step;
         }
+        if (fresh)                                 /* starts again: faded in */
+            for (int i = 0; i < 64 && i < frames; i++) {
+                buf[i * 2] = (int16_t)(buf[i * 2] * i / 64);
+                buf[i * 2 + 1] = (int16_t)(buf[i * 2 + 1] * i / 64);
+            }
         g_rd += frac >> 16;
         frac &= 0xFFFF;
     }
@@ -429,20 +452,25 @@ static void out_start(void)
     else SLOG("snd: output thread not created (%08x) - silent\n", (unsigned)t);
 }
 #elif defined(HLE_VITA)
-#define OUT_FRAMES 512                             /* 10.7 ms blocks at 48 kHz (the Vita plays 48 kHz as is) */
+#define OUT_FRAMES 512                             /* largest block */
 static int out_thread(SceSize args, void *argp)
 {
     (void)args; (void)argp;
     static int16_t buf[OUT_FRAMES * 2] __attribute__((aligned(64)));
-    int port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, OUT_FRAMES, 48000, SCE_AUDIO_OUT_MODE_STEREO);
+    int block = 256;                               /* 5.3 ms at 48 kHz (the Vita plays 48 kHz as is) */
+    int port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, block, 48000, SCE_AUDIO_OUT_MODE_STEREO);
+    if (port < 0) {
+        block = OUT_FRAMES;
+        port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, block, 48000, SCE_AUDIO_OUT_MODE_STEREO);
+    }
     if (port < 0) { SLOG("snd: no sceAudioOut port (%08x) - silent\n", (unsigned)port); return 0; }
     int vol[2] = {SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB};
     sceAudioOutSetVolume(port, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, vol);
-    SLOG("snd: Vita output: sceAudioOut port %d, 48 kHz stereo, %d-frame blocks\n", port, OUT_FRAMES);
+    SLOG("snd: Vita output: sceAudioOut port %d, 48 kHz stereo, %d-frame blocks\n", port, block);
     uint32_t frac = 0;
     int primed = 0;
     for (;;) {
-        out_fill(buf, OUT_FRAMES, (int64_t)1 << 16, &frac, &primed);
+        out_fill(buf, block, (int64_t)1 << 16, &frac, &primed);
         sceAudioOutOutput(port, buf);
     }
     return 0;
@@ -561,6 +589,10 @@ void sndbm_init(void)
     if ((v = hle_cfg_get("snd_diag")) && *v) g_diag_s = (uint32_t)atoi(v);
     if ((v = hle_cfg_get("snd_dump")) && *v) g_dump_max = (uint32_t)atoi(v);
     if ((v = hle_cfg_get("snd_clock")) && *v) g_clock_real = atoi(v) != 0;
+    if ((v = hle_cfg_get("snd_delay_ms")) && *v) {
+        int ms = atoi(v);
+        g_song_target = 48u * (uint32_t)(ms < 15 ? 15 : ms > 50 ? 50 : ms);
+    }
     g_spuram = (uint8_t *)big_alloc(0, SPU2_RAM_SIZE);
     if (!g_spuram) { SLOG("snd: no memory for the SPU RAM - sound driver off\n"); g_failed = 1; return; }
     spu2_init(&g_spu, g_spuram);
@@ -719,9 +751,42 @@ static void log_cmds(uint32_t sid, uint32_t fno, const uint8_t *s, uint32_t ssiz
 /* SND-CLOCK: the IOP runs on the real clock, like on the PS2 (its own processor: when the EE is slow, the music does
    not slow down; when the EE catches up, it does not speed up). It stands still while the guest does (movie).
    cfg snd_clock=0: follow the game's virtual time (as before). */
+#ifdef HLE_VITA
+static void song_delay(void)                       /* MEGAMIX-SNDLAT */
+{
+    static int in;
+    static uint64_t u0, start;
+    static uint32_t low, had;
+    uint32_t phase = 0;
+    const void *at = ee_ptr(0x2ad534u, 4);         /* 3..4 READY, 5 playing, 6..7 the end */
+    if (at) memcpy(&phase, at, 4);
+    int song = phase >= 3 && phase <= 7;
+    if (song != in) {
+        in = song;
+        g_target = song ? g_song_target : OUT_TARGET;
+        if (!song && had)
+            SLOG("snd: song over: delay kept at %u ms, lowest reserve %u ms, sound ran dry %u times\n",
+                 (unsigned)(g_song_target / 48u), (unsigned)(low / 48u), (unsigned)(g_underruns - start));
+        had = 0;
+    }
+    if (phase != 5) return;
+    if (!had) { had = 1; u0 = start = g_underruns; low = ~0u; }
+    uint32_t have = g_wr - g_rd;
+    if (have < low) low = have;
+    if (g_underruns - u0 >= 3 && g_song_target < OUT_TARGET) {
+        u0 = g_underruns;
+        g_song_target = g_song_target + 240u > OUT_TARGET ? OUT_TARGET : g_song_target + 240u;
+        g_target = g_song_target;
+        SLOG("snd: the sound ran dry 3 times in this song: delay now %u ms\n", (unsigned)(g_song_target / 48u));
+    }
+}
+#else
+static void song_delay(void) {}
+#endif
 void sndbm_sync(void)
 {
     if (!g_loaded) return;
+    song_delay();
     uint64_t now = real_us();
     if (!g_vt_init) { g_vt_init = 1; g_last_vtime = hle_vtime; g_last_real = now; return; }
     if (hle_vtime <= g_last_vtime) { g_last_real = now; return; }   /* the guest stands still: the IOP too */

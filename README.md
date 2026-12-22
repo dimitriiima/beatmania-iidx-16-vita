@@ -24,8 +24,8 @@ Testado em um PS Vita real, com o MEGAMIX.
 | MOD MENU e opções que continuam salvas | funciona |
 | Quick Retry (modo FREE) | funciona |
 | Carregamento em segundo plano | funciona; ainda há engasgos curtos ao trocar de tela |
-| Salvar pontuações com o MEGAMIX | em verificação |
-| Recursos de áudio do MEGAMIX | em verificação |
+| Salvar pontuações com o MEGAMIX | funciona; no modo FREE, também depois de cada música (com o AUTOSAVE do jogo ligado) |
+| Áudio com atraso reduzido (MEGAMIX e port) | funciona |
 | Músicas de outros discos (MEGAMIX) | ainda não |
 | Compilar do zero só com este repositório | **ainda não** (veja abaixo) |
 
@@ -38,6 +38,19 @@ Testado em um PS Vita real, com o MEGAMIX.
 | ... e soltar só o SELECT (modo FREE) | recomeçar com outro RANDOM |
 | ... e soltar só o START (modo FREE) | recomeçar com a mesma ordem das notas |
 | CONTINUE com SELECT segurado, no resultado (modo FREE) | recomeçar com a mesma ordem das notas |
+
+### Pontuações que não aparecem
+
+Algumas opções do MOD MENU impedem o jogo de registrar a pontuação; elas aparecem em rosa. O REGUL SPEED é uma delas:
+com ele ligado, a música é jogada normalmente, mas o recorde não é salvo.
+
+### Ajustes no `ps2rc.cfg`
+
+| Linha | Efeito |
+|---|---|
+| `mmx_save_each_song=0` | salva só ao sair do modo, como no jogo original |
+| `mmx_keep_options=0` | não guarda as opções entre os modos e sessões |
+| `snd_delay_ms=25` | reserva de som durante a música, de 15 a 50 ms; aumente se o som falhar |
 
 ## Como compilar
 

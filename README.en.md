@@ -25,8 +25,8 @@ Tested on a real PS Vita, with MEGAMIX.
 | MOD MENU, options that stay saved | works |
 | Quick Retry (FREE mode) | works |
 | Loading in the background | works; short hitches remain when a screen changes |
-| Saving scores with MEGAMIX | being checked |
-| MEGAMIX audio features | being checked |
+| Saving scores with MEGAMIX | works; in FREE mode also after each song (with the game's AUTOSAVE on) |
+| Shorter audio delay (MEGAMIX and the port) | works |
 | Songs from other discs (MEGAMIX) | not yet |
 | Building from scratch with this repository alone | **not yet** (see below) |
 
@@ -39,6 +39,19 @@ Tested on a real PS Vita, with MEGAMIX.
 | ... then let go of SELECT only (FREE mode) | retry with a new RANDOM |
 | ... then let go of START only (FREE mode) | retry with the same arrangement |
 | CONTINUE with SELECT held, on the result (FREE mode) | retry with the same arrangement |
+
+### Scores that do not show up
+
+Some MOD MENU options keep the game from recording a score; they are shown in pink. REGUL SPEED is one of them: the
+song plays normally, but the record is not saved.
+
+### Settings in `ps2rc.cfg`
+
+| Line | Effect |
+|---|---|
+| `mmx_save_each_song=0` | save only when a mode is left, as in the original game |
+| `mmx_keep_options=0` | do not keep the options between modes and sessions |
+| `snd_delay_ms=25` | sound buffer during a song, 15 to 50 ms; raise it if the sound breaks up |
 
 ## Building
 
