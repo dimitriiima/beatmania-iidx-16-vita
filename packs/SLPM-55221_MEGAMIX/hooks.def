@@ -216,3 +216,7 @@ HOOK(001783b0, mmx_graph_reset)
 HOOK(00178650, mmx_graph_load)
 HOOK(007da318, mmx_select_update)
 HOOK(007ddbc8, mmx_result_choice)       /* MEGAMIX-RETRY (src/mmx_pad.c) */
+
+/* ==== MEGAMIX-SOUNDS: the sound data's scrambling undone in native code (src/mmx_sounds.c) ==== */
+HOOK(00140090, mmx_sounds_bank)
+HOOK(0013df80, mmx_sounds_stream)

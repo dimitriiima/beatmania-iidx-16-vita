@@ -2,6 +2,7 @@
 *.iso
 *.ISO
 *.bin
+!tools/megamix/runtime/*.bin
 *.cue
 *.chd
 *.elf

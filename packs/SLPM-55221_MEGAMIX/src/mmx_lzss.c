@@ -107,11 +107,15 @@ static sem_t s_work_, s_done_;
 #define WAIT(s) while (sem_wait(s)) {}
 #endif
 
+static int want_done;                                      /* the game's thread sleeps on s_done: signalled only then */
 static void worker(void)
 {
     for (;;) {
         WAIT(s_work);
-        while (take()) { __atomic_add_fetch(&done_jobs, 1, __ATOMIC_ACQ_REL); POST(s_done); }
+        while (take()) {
+            __atomic_add_fetch(&done_jobs, 1, __ATOMIC_SEQ_CST);
+            if (__atomic_exchange_n(&want_done, 0, __ATOMIC_SEQ_CST)) POST(s_done);
+        }
     }
 }
 #ifdef HLE_VITA
@@ -167,7 +171,11 @@ static void finish(void)
     if (!njob) return;
     double t0 = hle_host_seconds(), kb = 0;
     while (take()) __atomic_add_fetch(&done_jobs, 1, __ATOMIC_ACQ_REL);
-    while (__atomic_load_n(&done_jobs, __ATOMIC_ACQUIRE) < njob) WAIT(s_done);
+    for (;;) {
+        __atomic_exchange_n(&want_done, 1, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&done_jobs, __ATOMIC_SEQ_CST) >= njob) { __atomic_exchange_n(&want_done, 0, __ATOMIC_SEQ_CST); break; }
+        WAIT(s_done);
+    }
     for (int i = 0; i < njob; i++) {                       /* what a match wrote past an image, unless the next one lies there */
         Job *j = &job[i];
         kb += j->len / 1024.0;

@@ -229,7 +229,7 @@ def main():
     ap.add_argument("--disco", metavar="disco", help="disco das musicas, sem precisar da ISO de novo")
     ap.add_argument("--nenhuma", action="store_true", help="volta a ter so as musicas do EMPRESS")
     ap.add_argument("--vita", metavar="G:", help="copia o que mudou para o Vita ligado por USB")
-    ap.add_argument("--root", default="C:/ps2rc_work" if os.path.isdir("C:/ps2rc_work") else "/c/ps2rc_work")
+    ap.add_argument("--root", default="C:/iidx16vita")
     a = ap.parse_args()
     root = Path(a.root)
     mm = root / "megamix"
@@ -311,7 +311,7 @@ def main():
     choice_file.write_text(json.dumps(choice))
     say("  musicas adicionadas: %d (%.0f MB no Vita)" % (len(wanted), size / 1e6))
     say("OK. Agora:")
-    say("  bash /c/ps2rc_work/vita/build_vita_megamix.sh          (VPK novo: instale no Vita)")
+    say("  python3 instalar.py          (VPK novo: instale no Vita)")
     say("  python3 megamix_musicas.py --vita G:                    (com o Vita ligado por USB; copia as musicas)")
     say("O VPK e os arquivos andam juntos: faca os dois.")
 

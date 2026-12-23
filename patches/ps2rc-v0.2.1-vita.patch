@@ -1453,10 +1453,10 @@ index 0000000..e9fe9c1
 +}
 diff --git a/hle/vita/hle_vita.c b/hle/vita/hle_vita.c
 new file mode 100644
-index 0000000..1de4ce8
+index 0000000..b7369c3
 --- /dev/null
 +++ b/hle/vita/hle_vita.c
-@@ -0,0 +1,717 @@
+@@ -0,0 +1,764 @@
 +/* hle_vita.c - PS Vita platform layer of the HLE runtime (vitasdk, native ARM VPK) + the entry point.
 + *
 + * Follows hle_plat.h like the host (hle/host/hle_host.c) and PSP (hle/psp/hle_psp.c) layers:
@@ -1666,7 +1666,9 @@ index 0000000..1de4ce8
 +#define RA_SLOTS 3
 +#define RA_SIZE (1280u * 1024u)
 +#define RA_PIECE (64u * 1024u)
-+static struct { int h; SceUID fd; uint8_t *b; uint64_t rpos, wpos, size; int busy, bad; uint32_t used; } ra[RA_SLOTS];
++/* MEGAMIX-IOFREE2: fd / fdh / b belong to the reader thread: it opens the file too (closing and opening while the card is
++   busy made the game wait). gen: a stream started since the piece was asked for: the piece is thrown away */
++static struct { int h, fdh; SceUID fd; uint8_t *b; uint64_t rpos, wpos, size; int bad; uint32_t used, gen; } ra[RA_SLOTS];
 +static struct { int h; uint64_t next; uint32_t run, reads; } ra_seq[8];   /* the last places read and how far in sequence */
 +static int ra_state = -1, ra_seq_n;
 +static uint32_t ra_tick;
@@ -1680,7 +1682,8 @@ index 0000000..1de4ce8
 +        for (;;) {
 +            int k = -1;
 +            uint64_t at = 0;
-+            uint32_t n = 0;
++            uint32_t n = 0, g = 0;
++            int h = -1;
 +            sceKernelLockMutex(ra_mtx, 1, NULL);
 +            for (int i = 0; i < RA_SLOTS; i++) {               /* the file with the least data ready first */
 +                if (ra[i].h < 0 || ra[i].bad || ra[i].wpos >= ra[i].size || ra[i].wpos - ra[i].rpos + RA_PIECE > RA_SIZE) continue;
@@ -1691,14 +1694,20 @@ index 0000000..1de4ce8
 +                n = RA_PIECE - (uint32_t)(at % RA_PIECE);
 +                if (n > RA_SIZE - (uint32_t)(at % RA_SIZE)) n = RA_SIZE - (uint32_t)(at % RA_SIZE);
 +                if (n > ra[k].size - at) n = (uint32_t)(ra[k].size - at);
-+                ra[k].busy = 1;
++                g = ra[k].gen;
++                h = ra[k].h;
 +            }
 +            sceKernelUnlockMutex(ra_mtx, 1);
 +            if (k < 0) break;
-+            int got = sceIoPread(ra[k].fd, ra[k].b + at % RA_SIZE, n, (SceOff)at);
++            if (ra[k].fdh != h || ra[k].fd < 0) {
++                if (ra[k].fd >= 0) sceIoClose(ra[k].fd);
++                ra[k].fd = sceIoOpen(vf[h].path, SCE_O_RDONLY, 0);
++                ra[k].fdh = h;
++            }
++            if (!ra[k].b) ra[k].b = (uint8_t *)memalign(64, RA_SIZE);
++            int got = ra[k].fd < 0 || !ra[k].b ? -1 : sceIoPread(ra[k].fd, ra[k].b + at % RA_SIZE, n, (SceOff)at);
 +            sceKernelLockMutex(ra_mtx, 1, NULL);
-+            ra[k].busy = 0;
-+            if (got == (int)n) ra[k].wpos += n; else ra[k].bad = 1;
++            if (ra[k].gen == g) { if (got == (int)n) ra[k].wpos += n; else ra[k].bad = 1; }
 +            sceKernelUnlockMutex(ra_mtx, 1);
 +            sceKernelSignalSema(ra_more, 1);
 +        }
@@ -1711,15 +1720,8 @@ index 0000000..1de4ce8
 +    int k = 0;
 +    for (int i = 1; i < RA_SLOTS; i++) if (ra[k].h >= 0 && (ra[i].h < 0 || ra[i].used < ra[k].used)) k = i;
 +    sceKernelLockMutex(ra_mtx, 1, NULL);
-+    ra[k].h = -1;                                              /* no new piece for the old file */
-+    while (ra[k].busy) { sceKernelUnlockMutex(ra_mtx, 1); ra_wait_more(); sceKernelLockMutex(ra_mtx, 1, NULL); }
-+    sceKernelUnlockMutex(ra_mtx, 1);
-+    if (ra[k].fd >= 0) { sceIoClose(ra[k].fd); ra[k].fd = -1; }
-+    if (!ra[k].b && !(ra[k].b = (uint8_t *)memalign(64, RA_SIZE))) return;
-+    SceUID fd = sceIoOpen(vf[h].path, SCE_O_RDONLY, 0);
-+    if (fd < 0) return;
-+    sceKernelLockMutex(ra_mtx, 1, NULL);
-+    ra[k].fd = fd; ra[k].rpos = ra[k].wpos = off; ra[k].size = (uint64_t)vf[h].size; ra[k].bad = 0; ra[k].used = ++ra_tick;
++    ra[k].gen++;
++    ra[k].rpos = ra[k].wpos = off; ra[k].size = (uint64_t)vf[h].size; ra[k].bad = 0; ra[k].used = ++ra_tick;
 +    ra[k].h = h;
 +    sceKernelUnlockMutex(ra_mtx, 1);
 +    sceKernelSignalSema(ra_work, 1);
@@ -1729,10 +1731,10 @@ index 0000000..1de4ce8
 +    if (ra_state < 0) {
 +        const char *v = hle_cfg_get("readahead");
 +        ra_state = 0;
-+        for (int i = 0; i < RA_SLOTS; i++) { ra[i].h = -1; ra[i].fd = -1; }
++        for (int i = 0; i < RA_SLOTS; i++) { ra[i].h = ra[i].fdh = -1; ra[i].fd = -1; }
 +        ra_mtx = sceKernelCreateMutex("ra_mtx", 0, 0, NULL);
-+        ra_work = sceKernelCreateSema("ra_work", 0, 0, 0x7FFFFFFF, NULL);
-+        ra_more = sceKernelCreateSema("ra_more", 0, 0, 0x7FFFFFFF, NULL);
++        ra_work = sceKernelCreateSema("ra_work", 0, 0, 1, NULL);
++        ra_more = sceKernelCreateSema("ra_more", 0, 0, 1, NULL);
 +        SceUID t = sceKernelCreateThread("hle_readahead", ra_thread, 0x100000F0, 0x4000, 0, 0x40000, NULL);
 +        if (!(v && *v == '0') && ra_mtx >= 0 && ra_work >= 0 && ra_more >= 0 && t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0)
 +            ra_state = 1;
@@ -1850,7 +1852,25 @@ index 0000000..1de4ce8
 +static SceUID io_mtx = -1, aj_work = -1;
 +static struct { int h, f, a; uint64_t off; uint8_t *dst; uint32_t n; int64_t r; SceInt64 t0; uint32_t us; } aj;
 +static volatile int aj_state;                                  /* 0 free, 1 reading, 2 done */
-+static void io_lock(void) { if (io_mtx < 0) io_mtx = sceKernelCreateMutex("io_mtx", 0, 0, NULL); sceKernelLockMutex(io_mtx, 1, NULL); }
++/* MEGAMIX-IOFREE: the background read of a song's sounds or movie (up to 9 MB, 0.6 s) held io_mtx nearly all the time: any
++   other read of the game stood still until it was over (0.09-0.14 s). Now those reads use a file handle of their own
++   and no lock; the ones that go through the cache give way between two pieces. */
++static int io_waiters;
++static void io_lock(void)
++{
++    if (io_mtx < 0) io_mtx = sceKernelCreateMutex("io_mtx", 0, 0, NULL);
++    __atomic_add_fetch(&io_waiters, 1, __ATOMIC_SEQ_CST);
++    sceKernelLockMutex(io_mtx, 1, NULL);
++    __atomic_sub_fetch(&io_waiters, 1, __ATOMIC_SEQ_CST);
++}
++static void io_lock_game(void)                                 /* the game's thread: a long wait goes to the log */
++{
++    static int said;
++    SceInt64 t0 = now_us();
++    io_lock();
++    uint32_t us = (uint32_t)(now_us() - t0);
++    if (us > 10000 && said < 40) { said++; LOG("vita: a read waited %.1f ms for another one\n", us / 1000.0); }
++}
 +static void io_unlock(void) { sceKernelUnlockMutex(io_mtx, 1); }
 +static int aj_thread(SceSize args, void *argp)
 +{
@@ -1859,7 +1879,23 @@ index 0000000..1de4ce8
 +        sceKernelWaitSema(aj_work, 1, NULL);
 +        int keep = aj.f >= 0 && aj.n <= 5632u * 1024u && !(aj.a == 2 && !(aj.n & 0xFFFFFu));   /* not a movie, not a song's sounds */
 +        aj.r = aj.n;
-+        for (uint32_t done = 0; done < aj.n;) {
++        if (!keep) {                                           /* MEGAMIX-IOFREE */
++            static SceUID afd = -1;
++            static int ah = -1;
++            if (ah != aj.h) {
++                if (afd >= 0) sceIoClose(afd);
++                afd = sceIoOpen(vf[aj.h].path, SCE_O_RDONLY, 0);
++                ah = afd >= 0 ? aj.h : -1;
++            }
++            for (uint32_t done = 0; done < aj.n && aj.r >= 0;) {
++                uint32_t m = aj.n - done < (128u << 10) ? aj.n - done : (128u << 10);
++                rc_reading = 1;
++                if (afd < 0 || sceIoPread(afd, aj.dst + done, m, (SceOff)(aj.off + done)) != (int)m) aj.r = -1;
++                rc_last_read_ms = rc_os_ms();
++                done += m;
++            }
++            rc_reading = 0;
++        } else for (uint32_t done = 0; done < aj.n;) {
 +            uint32_t m = aj.n - done < (256u << 10) ? aj.n - done : (256u << 10);
 +            io_lock();
 +            int ok = vf_ensure(aj.h);
@@ -1872,6 +1908,7 @@ index 0000000..1de4ce8
 +            io_unlock();
 +            if (!ok) { aj.r = -1; break; }
 +            done += m;
++            if (__atomic_load_n(&io_waiters, __ATOMIC_SEQ_CST)) sceKernelDelayThread(300);   /* MEGAMIX-IOFREE: its turn */
 +        }
 +        aj.us = (uint32_t)(now_us() - aj.t0);
 +        __atomic_store_n(&aj_state, 2, __ATOMIC_RELEASE);
@@ -1890,7 +1927,7 @@ index 0000000..1de4ce8
 +        if (!st) LOG("vita: no thread for the loader's reads\n");
 +    }
 +    if (!st || aj_state) return 0;
-+    io_lock();
++    io_lock_game();
 +    int f = rc_fid(h), r = 1;
 +    if (f >= 0 && rc_has(f, off, n)) r = 0;
 +    for (int i = 0; ra_state > 0 && i < RA_SLOTS; i++) if (ra[i].h == h && off == ra[i].rpos && !ra[i].bad) r = -1;
@@ -1908,9 +1945,16 @@ index 0000000..1de4ce8
 +    sceKernelSignalSema(aj_work, 1);
 +    return 1;
 +}
++static void io_slow(SceInt64 t0, const char *what)            /* MEGAMIX-IOFREE: for the log */
++{
++    static int said;
++    uint32_t us = (uint32_t)(now_us() - t0);
++    if (us > 10000 && said < 40) { said++; LOG("vita: slow: %s took %.1f ms of the game's time\n", what, us / 1000.0); }
++}
 +int hle_plat_aread_done(int64_t *r)
 +{
 +    if (__atomic_load_n(&aj_state, __ATOMIC_ACQUIRE) != 2) return 0;
++    SceInt64 t00 = now_us();
 +    *r = aj.r;
 +    if (aj.a == 2 && aj.r == (int64_t)aj.n) { io_lock(); ra_start(aj.h, aj.off + aj.n); io_unlock(); }
 +    static int said;
@@ -1919,15 +1963,18 @@ index 0000000..1de4ce8
 +        LOG("vita: read of %u KB in the background: %.1f ms (file %d at %llu KB)\n", (unsigned)(aj.n >> 10), aj.us / 1000.0, aj.h,
 +            (unsigned long long)(aj.off >> 10));
 +    }
++    io_slow(t00, "ending a background read");
 +    aj_state = 0;
 +    return 1;
 +}
 +static int64_t pread_locked(int h, uint64_t off, void *dst, uint32_t n);
 +int64_t hle_plat_pread(int h, uint64_t off, void *dst, uint32_t n)
 +{
-+    io_lock();
++    SceInt64 t00 = now_us();
++    io_lock_game();
 +    int64_t r = pread_locked(h, off, dst, n);
 +    io_unlock();
++    io_slow(t00, "a read");
 +    return r;
 +}
 +static int64_t pread_locked(int h, uint64_t off, void *dst, uint32_t n)

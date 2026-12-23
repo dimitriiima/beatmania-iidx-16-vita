@@ -23,11 +23,11 @@ Testado em um PS Vita real, com o MEGAMIX.
 | Fundos animados dos menus (VU1) | funciona |
 | MOD MENU e opções que continuam salvas | funciona |
 | Quick Retry (modo FREE) | funciona |
-| Carregamento em segundo plano | funciona; ainda há engasgos curtos ao trocar de tela |
+| Carregamento em segundo plano | funciona; ainda há engasgos curtos (menos de 0,1 s) ao trocar de tela |
 | Salvar pontuações com o MEGAMIX | funciona; no modo FREE, também depois de cada música (com o AUTOSAVE do jogo ligado) |
 | Áudio com atraso reduzido (MEGAMIX e port) | funciona |
 | Músicas de outros discos (MEGAMIX) | funciona com músicas escolhidas do PREMIUM BEST; os outros discos ainda não foram testados |
-| Compilar do zero só com este repositório | **ainda não** (veja abaixo) |
+| Compilar do zero só com este repositório | em teste: `instalar.py` (veja abaixo) |
 
 ## Controles no Vita
 
@@ -54,15 +54,45 @@ com ele ligado, a música é jogada normalmente, mas o recorde não é salvo.
 
 ## Como compilar
 
-As etapas ainda foram feitas aos poucos em uma única máquina (Windows, MSYS2 CLANG64) e estão sendo reunidas em um
-instalador. Por enquanto o repositório serve para ler, estudar e acompanhar. O que já está aqui:
+`instalar.py` faz tudo, do seu disco até o VPK. **Ainda está em teste**: falta uma instalação completa em um PC limpo.
+
+**Você precisa de:**
+- a ISO do **seu** disco 1 de *beatmania IIDX 16 EMPRESS + PREMIUM BEST* (SLPM-55221, versão 1.02);
+- uns 14 GB livres no PC e 5 GB no cartão do Vita;
+- um PS Vita com HENkaku/Enso, VitaShell e `libshacccg.suprx`;
+- no Windows, o [MSYS2](https://www.msys2.org), terminal **CLANG64**, com
+  `pacman -S git make mingw-w64-clang-x86_64-python`;
+- o [VitaSDK](https://vitasdk.org), com `vdpm vitaGL vitaShaRK SceShaccCgExt math-neon taihen`.
+
+**Passos:**
+
+```
+git clone https://github.com/dimitriiima/beatmania-iidx-16-vita
+cd beatmania-iidx-16-vita
+python3 instalar.py --conferir
+python3 instalar.py --iso "C:/caminho/EMPRESS.iso"
+```
+
+O primeiro comando do instalador só confere as ferramentas. O segundo faz o resto e termina com `=== PRONTO`. Se algo
+parar, rode o mesmo comando de novo: ele continua de onde parou. Depois ligue o Vita no USB pelo VitaShell e copie os
+dados (troque `G:` pela letra do cartão):
+
+```
+python3 instalar.py --vita G:
+```
+
+Tudo fica em `C:/iidx16vita` (mude com `--pasta`). **Não publique nada dessa pasta**: ela é feita do seu disco. Para usar
+ícones seus na tela inicial, coloque uma pasta `sce_sys` nela.
+
+### O que há no repositório
 
 | Pasta | Conteúdo |
 |---|---|
 | `patches/` | mudanças no PS2RC v0.2.1: alvo do Vita, leituras em segundo plano, cache, correções do tradutor |
 | `packs/SLPM-55221_v1.02/` | suporte ao jogo original: desenho (GS → vitaGL), som, correções |
-| `packs/SLPM-55221_MEGAMIX/` | suporte ao mod: vídeos, VU1, opções, quick retry |
-| `vita/` | script que gera o VPK |
+| `packs/SLPM-55221_MEGAMIX/` | suporte ao mod: vídeos, VU1, sons, opções, quick retry |
+| `instalar.py` | do disco até o VPK |
+| `tools/megamix/` | o runtime do MEGAMIX que o port espera (código MIT, já compilado; [por quê](tools/megamix/LEIAME.md)) |
 | `tools/musicas/` | código que extrai músicas escolhidas dos seus outros discos de IIDX |
 | `tools/check_no_game_data.py` | recusa arquivos feitos a partir do jogo; roda a cada envio |
 

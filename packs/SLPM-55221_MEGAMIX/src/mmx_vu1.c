@@ -683,6 +683,8 @@ static Result anon;                         /* programs started by the stream it
                                                prepares its matrices. Should one draw, anon_draws: wait for them */
 static int anon_draws;
 
+static int want_done;                       /* the game's thread sleeps on s_done (WAIT_WHILE) */
+
 static void run_job(Job *j)
 {
     uint64_t t0 = now_us();
@@ -772,10 +774,21 @@ static void worker(void)
         job_wait();
         run_job(&jobs[jr % NJOB]);
         __atomic_store_n(&jr, jr + 1, __ATOMIC_RELEASE);
-        done_post();
+        if (__atomic_exchange_n(&want_done, 0, __ATOMIC_SEQ_CST)) done_post();
     }
 }
 #endif
+/* the game's thread sleeps until cond is false. The worker signals only when someone sleeps (want_done): it used to signal
+   after every job, and nobody took those signals while the drawings came in time - 80000 of them after some minutes, and
+   the next real wait took them one by one (6.4 us each: a pause of half a second at the next screen), on the worker's
+   core, so that the worker could not even start */
+static uint64_t n_sleep;
+#define WAIT_WHILE(cond) do { \
+        __atomic_exchange_n(&want_done, 1, __ATOMIC_SEQ_CST); \
+        if (!(cond)) { __atomic_exchange_n(&want_done, 0, __ATOMIC_SEQ_CST); break; } \
+        n_sleep++; \
+        done_wait(); \
+    } while (1)
 static int w_state = -1;                    /* -1 not tried, 0 on the game's thread, 1 running */
 static unsigned jobs_left(void) { return jw - __atomic_load_n(&jr, __ATOMIC_ACQUIRE); }
 static void submit(Entry *e, uint8_t *b, uint32_t n)
@@ -788,12 +801,12 @@ static void submit(Entry *e, uint8_t *b, uint32_t n)
     }
     Job j = {e, b, n};
     if (!w_state) { run_job(&j); return; }
-    while (jobs_left() >= NJOB) done_wait();
+    if (jobs_left() >= NJOB) WAIT_WHILE(jobs_left() >= NJOB);
     jobs[jw % NJOB] = j;
     __atomic_store_n(&jw, jw + 1, __ATOMIC_RELEASE);
     job_post();
 }
-static void drain(void) { while (w_state == 1 && jobs_left()) done_wait(); }
+static void drain(void) { if (w_state == 1) WAIT_WHILE(jobs_left()); }
 static void collect(Entry *e)               /* a finished drawing becomes the current one */
 {
     if (e->pending != 2 || !__atomic_load_n(&e->done, __ATOMIC_ACQUIRE)) return;
@@ -805,7 +818,7 @@ static void collect(Entry *e)               /* a finished drawing becomes the cu
 static void await(Entry *e)
 {
     uint64_t t0 = now_us();
-    for (collect(e); e->pending == 2; collect(e)) done_wait();
+    WAIT_WHILE((collect(e), e->pending == 2));
     wait_us += now_us() - t0;
     n_wait++;
 }
@@ -914,12 +927,13 @@ static void prof_tick(void)
     if (n < 300) return;
     if (bld_calls)
         LOG("pack: MEGAMIX-VU1: per frame over %.0f frames: packet builder %.2f ms (%.1f objects, %.2f built), VIF1 stream %.2f ms (of it "
-            "drawing %.2f ms, waiting %.2f ms / %.2f times); VU1 worker %.2f ms, %.1f objects (rate %d), %.2f others; %llu native programs in all\n",
+            "drawing %.2f ms, waiting %.2f ms / %.2f times, %llu sleeps); VU1 worker %.2f ms, %.1f objects (rate %d), %.2f others; %llu native programs in all\n",
             n, bld_us / n / 1000.0, bld_calls / n, n_built / n, vif_us / n / 1000.0, draw_us / n / 1000.0, wait_us / n / 1000.0, n_wait / n,
+            (unsigned long long)n_sleep,
             wk_us / n / 1000.0, n_done / n, vu1_rate(), n_self / n, (unsigned long long)native_runs);
     prof_it0 = hle_mainloop_iters;
     n_built = n_self = 0;
-    vif_us = bld_us = bld_calls = draw_us = wait_us = n_wait = wk_us = n_done = 0;
+    vif_us = bld_us = bld_calls = draw_us = wait_us = n_sleep = n_wait = wk_us = n_done = 0;
 }
 void hle_pack_vif1_data(const uint8_t *p, uint32_t bytes)
 {

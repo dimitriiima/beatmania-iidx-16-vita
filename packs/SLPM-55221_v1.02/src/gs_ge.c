@@ -284,6 +284,7 @@ static void stat_window(void);
 #ifdef HLE_VITA
 static void vb_flush(void);
 static void menu_apply(void);
+static void gl_slow(uint32_t t0, const char *what, uint32_t n);
 static int st_depth = -1;                                      /* MEGAMIX-ZBUF: the depth state set (-1: unknown) */
 #endif
 static void frame_present(void)
@@ -296,7 +297,17 @@ static void frame_present(void)
     glDisable(GL_DEPTH_TEST);                                /* MEGAMIX-ZBUF: the menu draws with no depth test */
     st_depth = -1;
     vmenu_draw();                                            /* VITA-MENU: the menu / FPS over the picture */
-    vglSwapBuffers(GL_FALSE);
+    { uint32_t tg0 = sceKernelGetSystemTimeLow(); vglSwapBuffers(GL_FALSE); gl_slow(tg0, "swap", 0);
+      /* MEGAMIX-HEAVYFRAME: what a slow frame was made of, for the log (at most one line every 10 frames) */
+      static uint32_t last; static uint64_t p_spr, p_tri, p_dr, p_up, p_said; static unsigned said;
+      uint32_t now = sceKernelGetSystemTimeLow(), fr = now - last, up = (uint32_t)(t_upload - p_up), sw = now - tg0;
+      if (s_frames > 300 && fr > 21000 && fr < 1000000 && s_frames >= p_said + 10 && said < 150) {
+          said++; p_said = s_frames;
+          LOG("gsge: slow frame %llu: %u.%u ms (GIF + drawing %u.%u, swap %u.%u); sprites %u, triangles %u, draw calls %u\n",
+              (unsigned long long)s_frames, (unsigned)(fr / 1000), (unsigned)(fr / 100 % 10), (unsigned)(up / 1000), (unsigned)(up / 100 % 10),
+              (unsigned)(sw / 1000), (unsigned)(sw / 100 % 10), (unsigned)(s_sprites - p_spr), (unsigned)(s_tris - p_tri), (unsigned)(s_draws - p_dr));
+      }
+      last = now; p_spr = s_sprites; p_tri = s_tris; p_dr = s_draws; p_up = t_upload; }
     if (g_menu_gen != vmenu_gen) menu_apply();
     if (s_frames < 3 || s_frames == 60 || s_frames == 600)
         LOG("gsge: frame %llu shown (%llu draw calls, %llu texture uploads, %llu sprites, %llu triangles so far)\n",
@@ -359,10 +370,18 @@ static void stat_window(void)
  * (a CLUT, another texture view, a partial upload) first writes the texture back into the GS memory
  * (materialize). Other uploads go straight to the GS memory, as before. */
 
+#ifdef HLE_VITA
+#define TEXPOOL (20u << 20)                                    /* MEGAMIX-TEXLRU: the images of several screens */
+#else
 #define TEXPOOL (6u << 20)
+#endif
 typedef struct { int used, imm; uint32_t tbp, tbw, w, h, gen, list, hash, dbw, uh; uint8_t *buf;
-                 uint32_t gl, gl_gen, gl_w, gl_h, pal; int fmt; } Tex;   /* MEGAMIX-CT32: fmt 0 = T8, 1 = CT32 (RGBA) */   /* GSGE-VITA: the GL copy (gl_gen = uploaded gen) */
+                 uint32_t gl, gl_gen, gl_w, gl_h, pal; int fmt; uint32_t lru, size; } Tex;   /* MEGAMIX-CT32: fmt 0 = T8, 1 = CT32 (RGBA) */   /* GSGE-VITA: the GL copy (gl_gen = uploaded gen) */
+#ifdef HLE_VITA
+#define NTEX 160
+#else
 #define NTEX 40
+#endif
 static Tex tex[NTEX];
 typedef struct { int used, mat, partial; uint32_t dbp, dbw, h, pg0, pg1, hash; uint64_t valid, done; Tex *t; } Slot;
 /* GSGE-V8: per page (bit i = page pg0 + i, slots of up to 64 pages; larger ones: every bit set = the whole slot)
@@ -414,6 +433,91 @@ static uint64_t slot_mask(const Slot *s, uint32_t a, uint32_t b)   /* bits of pa
     return hi & ~((1ull << i0) - 1);
 }
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+/* MEGAMIX-NEONPX: a block: 4 columns of 16 words, each two rows, 2 pixels of one row then 2 of the next */
+static inline uint32_t block_in(uint32_t *d, const uint32_t *s, uint32_t stride, int ct24)
+{
+    uint32x4_t diff = vdupq_n_u32(0), top = vdupq_n_u32(ct24 ? 0xFF000000u : 0);
+    for (int r = 0; r < 4; r++, s += 2 * stride, d += 16) {
+        const uint32_t *s1 = s + stride;
+        __builtin_prefetch(s1 + stride); __builtin_prefetch(s1 + 2 * stride);
+        for (int k = 0; k < 4; k++) {
+            uint32x4_t n = vcombine_u32(vld1_u32(s + 2 * k), vld1_u32(s1 + 2 * k)), o = vld1q_u32(d + 4 * k);
+            n = vbslq_u32(top, o, n);
+            diff = vorrq_u32(diff, veorq_u32(n, o));
+            vst1q_u32(d + 4 * k, n);
+        }
+    }
+    uint32x2_t q = vorr_u32(vget_low_u32(diff), vget_high_u32(diff));
+    return vget_lane_u32(vorr_u32(q, vrev64_u32(q)), 0);
+}
+static inline void block_out_rgba(uint32_t *d, const uint32_t *s, uint32_t stride)   /* alpha 0x80 = 1.0 -> 0xFF */
+{
+    const uint32x4_t am = vdupq_n_u32(0xFF000000u);
+    for (int r = 0; r < 4; r++, d += 2 * stride, s += 16) {
+        uint32_t *d1 = d + stride;
+        for (int k = 0; k < 4; k++) {
+            uint32x4_t p = vld1q_u32(s + 4 * k);
+            uint8x16_t b = vreinterpretq_u8_u32(p);
+            p = vbslq_u32(am, vreinterpretq_u32_u8(vqaddq_u8(b, b)), p);
+            vst1_u32(d + 2 * k, vget_low_u32(p));
+            vst1_u32(d1 + 2 * k, vget_high_u32(p));
+        }
+    }
+}
+/* MEGAMIX-TEXLRU: a column of a PSMT8 block (4 rows of 16) is 2 rows of 8 PSMCT32 pixels: rows 0 / 1 = bytes 0 and 2 of
+   the pixels of each row, rows 2 / 3 = bytes 1 and 3; in the even columns rows 2 / 3 (in the odd ones rows 0 / 1) have
+   the two halves of the 8 pixels swapped */
+#define T8SW(v) vext_u8(v, v, 4)
+static inline void t8_col(uint8_t *d, uint32_t w, uint8x8x4_t p, uint8x8x4_t q, int odd)
+{
+    if (odd) { p.val[0] = T8SW(p.val[0]); p.val[2] = T8SW(p.val[2]); q.val[0] = T8SW(q.val[0]); q.val[2] = T8SW(q.val[2]); }
+    else { p.val[1] = T8SW(p.val[1]); p.val[3] = T8SW(p.val[3]); q.val[1] = T8SW(q.val[1]); q.val[3] = T8SW(q.val[3]); }
+    vst1q_u8(d, vcombine_u8(p.val[0], p.val[2])); d += w;
+    vst1q_u8(d, vcombine_u8(q.val[0], q.val[2])); d += w;
+    vst1q_u8(d, vcombine_u8(p.val[1], p.val[3])); d += w;
+    vst1q_u8(d, vcombine_u8(q.val[1], q.val[3]));
+}
+static inline void t8_block_linear(uint8_t *d, uint32_t w, const uint32_t *s, uint32_t stride)   /* from an upload's 8x8 pixels */
+{
+    for (int c = 0; c < 4; c++, d += 4 * w, s += 2 * stride) {
+        __builtin_prefetch(s + 2 * stride); __builtin_prefetch(s + 3 * stride);
+        t8_col(d, w, vld4_u8((const uint8_t *)s), vld4_u8((const uint8_t *)(s + stride)), c & 1);
+    }
+}
+static inline uint8x8x4_t t8_planes(uint32x2_t a, uint32x2_t b, uint32x2_t c, uint32x2_t e)
+{
+    uint8x16x2_t u = vuzpq_u8(vreinterpretq_u8_u32(vcombine_u32(a, b)), vreinterpretq_u8_u32(vcombine_u32(c, e)));
+    uint8x8x2_t x = vuzp_u8(vget_low_u8(u.val[0]), vget_high_u8(u.val[0])), y = vuzp_u8(vget_low_u8(u.val[1]), vget_high_u8(u.val[1]));
+    uint8x8x4_t r = {{x.val[0], y.val[0], x.val[1], y.val[1]}};
+    return r;
+}
+static inline void t8_block(uint8_t *d, uint32_t w, const uint32_t *s)       /* from the GS memory (block order) */
+{
+    __builtin_prefetch(s + 64); __builtin_prefetch(s + 72); __builtin_prefetch(s + 80); __builtin_prefetch(s + 88);
+    for (int c = 0; c < 4; c++, d += 4 * w, s += 16) {
+        uint32x4_t a = vld1q_u32(s), b = vld1q_u32(s + 4), e = vld1q_u32(s + 8), f = vld1q_u32(s + 12);
+        t8_col(d, w, t8_planes(vget_low_u32(a), vget_low_u32(b), vget_low_u32(e), vget_low_u32(f)),
+               t8_planes(vget_high_u32(a), vget_high_u32(b), vget_high_u32(e), vget_high_u32(f)), c & 1);
+    }
+}
+static inline void t8_block_back(uint32_t *d, const uint8_t *s, uint32_t w)  /* the inverse: into the GS memory */
+{
+    for (int c = 0; c < 4; c++, s += 4 * w, d += 16) {
+        uint8x16_t r0 = vld1q_u8(s), r1 = vld1q_u8(s + w), r2 = vld1q_u8(s + 2 * w), r3 = vld1q_u8(s + 3 * w);
+        uint8x8x4_t p = {{vget_low_u8(r0), vget_low_u8(r2), vget_high_u8(r0), vget_high_u8(r2)}};
+        uint8x8x4_t q = {{vget_low_u8(r1), vget_low_u8(r3), vget_high_u8(r1), vget_high_u8(r3)}};
+        for (int k = (c & 1) ? 0 : 1; k < 4; k += 2) { p.val[k] = T8SW(p.val[k]); q.val[k] = T8SW(q.val[k]); }
+        uint32_t lp[8], lq[8];
+        vst4_u8((uint8_t *)lp, p); vst4_u8((uint8_t *)lq, q);
+        for (int k = 0; k < 4; k++) {
+            d[4 * k] = lp[2 * k]; d[4 * k + 1] = lp[2 * k + 1]; d[4 * k + 2] = lq[2 * k]; d[4 * k + 3] = lq[2 * k + 1];
+        }
+    }
+}
+#define NEON_BLOCKS 1
+#endif
 /* write the slot's texture back into the GS memory, only the pages in `want` that it still holds and that were not
    written back yet (GSGE-V8: a CLUT read of one page no longer writes the whole image back) */
 static void slot_write_pages(Slot *s, uint64_t want)
@@ -434,6 +538,10 @@ static void slot_write_pages(Slot *s, uint64_t want)
                 if (pi >= 64 || !((want >> pi) & 1)) continue;
             }
             uint8_t *dst = vb + (blk << 8);
+#ifdef NEON_BLOCKS
+            t8_block_back((uint32_t *)dst, t->buf + by * w + bx, w);   /* MEGAMIX-TEXLRU */
+            continue;
+#endif
             for (uint32_t r = 0; r < 16; r++) {
                 const uint8_t *src = t->buf + (by + r) * w + bx;
                 const uint8_t *c = ct8[r];
@@ -523,41 +631,6 @@ static void xfer_start(void)
     s_xfers++;
 }
 
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-#include <arm_neon.h>
-/* MEGAMIX-NEONPX: a block: 4 columns of 16 words, each two rows, 2 pixels of one row then 2 of the next */
-static inline uint32_t block_in(uint32_t *d, const uint32_t *s, uint32_t stride, int ct24)
-{
-    uint32x4_t diff = vdupq_n_u32(0), top = vdupq_n_u32(ct24 ? 0xFF000000u : 0);
-    for (int r = 0; r < 4; r++, s += 2 * stride, d += 16) {
-        const uint32_t *s1 = s + stride;
-        __builtin_prefetch(s1 + stride); __builtin_prefetch(s1 + 2 * stride);
-        for (int k = 0; k < 4; k++) {
-            uint32x4_t n = vcombine_u32(vld1_u32(s + 2 * k), vld1_u32(s1 + 2 * k)), o = vld1q_u32(d + 4 * k);
-            n = vbslq_u32(top, o, n);
-            diff = vorrq_u32(diff, veorq_u32(n, o));
-            vst1q_u32(d + 4 * k, n);
-        }
-    }
-    uint32x2_t q = vorr_u32(vget_low_u32(diff), vget_high_u32(diff));
-    return vget_lane_u32(vorr_u32(q, vrev64_u32(q)), 0);
-}
-static inline void block_out_rgba(uint32_t *d, const uint32_t *s, uint32_t stride)   /* alpha 0x80 = 1.0 -> 0xFF */
-{
-    const uint32x4_t am = vdupq_n_u32(0xFF000000u);
-    for (int r = 0; r < 4; r++, d += 2 * stride, s += 16) {
-        uint32_t *d1 = d + stride;
-        for (int k = 0; k < 4; k++) {
-            uint32x4_t p = vld1q_u32(s + 4 * k);
-            uint8x16_t b = vreinterpretq_u8_u32(p);
-            p = vbslq_u32(am, vreinterpretq_u32_u8(vqaddq_u8(b, b)), p);
-            vst1_u32(d + 2 * k, vget_low_u32(p));
-            vst1_u32(d1 + 2 * k, vget_high_u32(p));
-        }
-    }
-}
-#define NEON_BLOCKS 1
-#endif
 static void write_px(const uint32_t *px, uint32_t npx)          /* into the GS memory, runs of 8 pixels */
 {
     uint32_t tw0 = sceKernelGetSystemTimeLow();                  /* GSGE-STAT */
@@ -625,6 +698,60 @@ static void flush_pending(void)                                /* give up holdin
     defer = 0;
 }
 
+#ifdef HLE_VITA
+static Tex *tex_slot(void);
+static uint8_t *pool_take(uint32_t n);
+static uint32_t lru_clock;
+static uint64_t s_direct;
+/* MEGAMIX-TEXLRU: a whole upload (PSMCT32, page aligned) straight into the 8-bit picture it will be read as: the same
+   256-byte block is 8x8 pixels of one and 16x16 of the other, at the same place of the page. The GS memory gets it only
+   if something else reads those pages (slot_write_pages). */
+static Tex *direct_t8(uint32_t hash)
+{
+    static uint32_t *tmp;
+    const uint32_t uw = xf.bw * 64u, w = uw * 2u, need = 8u * uw;
+    uint32_t t0 = sceKernelGetSystemTimeLow();
+    if (!tmp && !(tmp = (uint32_t *)memalign(64, 64u * 64u * 8u * 4u))) return NULL;
+    Tex *t = tex_slot();
+    t->used = 1; t->imm = 1; t->fmt = 0; t->tbp = xf.bp; t->tbw = xf.bw * 2u; t->w = w; t->h = xf.h * 2u;
+    t->hash = hash; t->dbw = xf.bw; t->uh = xf.h; t->list = 0; t->lru = ++lru_clock;
+    t->gen = 0x80000000u | (uint32_t)(t - tex);
+    t->size = t->w * t->h;
+    t->buf = pool_take(t->size);
+    int c = 0;
+    uint32_t off = 0;
+    for (uint32_t y = 0; y < xf.h; y += 8) {
+        const uint32_t *src;
+        while (c < npend - 1 && off == pend[c].npx) { c++; off = 0; }
+        if (pend[c].npx - off >= need) { src = (const uint32_t *)pend[c].p + off; off += need; }
+        else {                                                 /* these rows come in more than one piece */
+            for (uint32_t got = 0; got < need;) {
+                if (off == pend[c].npx) { c++; off = 0; continue; }
+                uint32_t n = pend[c].npx - off;
+                if (n > need - got) n = need - got;
+                memcpy(tmp + got, (const uint32_t *)pend[c].p + off, n * 4u);
+                got += n; off += n;
+            }
+            src = tmp;
+        }
+        for (uint32_t x = 0; x < uw; x += 8) {
+            uint8_t *d = t->buf + 2u * y * w + 2u * x;
+#ifdef NEON_BLOCKS
+            t8_block_linear(d, w, src + x, uw);
+#else
+            uint32_t b[64];
+            for (uint32_t r = 0; r < 8; r++) for (uint32_t k = 0; k < 8; k++) b[ct32[r][k]] = src[r * uw + x + k];
+            for (uint32_t r = 0; r < 16; r++) for (uint32_t k = 0; k < 16; k++) d[r * w + k] = ((const uint8_t *)b)[ct8[r][k]];
+#endif
+        }
+    }
+    s_conv_px += t->size;
+    s_conv++; s_direct++;
+    t_conv += sceKernelGetSystemTimeLow() - t0;
+    return t;
+}
+#endif
+
 static void finish_deferred(void)                              /* a whole slot-candidate upload is here */
 {
     uint32_t h0 = 2166136261u, h1 = 0x9E3779B9u, h2 = 0x7F4A7C15u, h3 = 0x2545F491u;   /* 4 lanes: pipelines */
@@ -660,14 +787,21 @@ static void finish_deferred(void)                              /* a whole slot-c
     uint32_t pg0 = xf.bp >> 5, pg1 = pg0 + xf.bw * (xf.h >> 5);
     Tex *t = content_find(h, xf.bw, xf.h);
     slots_drop(pg0, pg1, 1);
+#ifdef HLE_VITA
+    if (t) t->lru = ++lru_clock;
+    int direct = !t && pg1 - pg0 > 2 && pg1 <= NPAGES;         /* one or two pages: palettes, small pieces */
+    if (direct && !(t = direct_t8(h))) direct = 0;
+#else
+    const int direct = 0;
+#endif
     Slot *s = slot_new();
     s->used = 1; s->dbp = xf.bp; s->dbw = xf.bw; s->h = xf.h; s->pg0 = pg0; s->pg1 = pg1; s->hash = h;
     s->partial = 0; s->done = 0; s->valid = (pg1 - pg0) >= 64 ? ~0ull : ((1ull << (pg1 - pg0)) - 1);   /* GSGE-V8 */
     if (t) {                                                   /* seen before: no GS memory write */
         s->mat = 0; s->t = t;
         mark_range(pg0, pg1);
-        s_slot_hits++;
-        trace_xfer_end(2);
+        if (!direct) s_slot_hits++; else s_slot_new++;
+        trace_xfer_end(direct ? 1 : 2);
     } else {
         xf_touched = 1;                                        /* the slots were dropped above */
         for (int i = 0; i < npend; i++) write_px((const uint32_t *)pend[i].p, pend[i].npx);
@@ -723,6 +857,61 @@ static void image_run(const uint8_t *q, uint32_t nqw, uint32_t madr)   /* IMAGE 
 }
 
 /* ------------------------------------------------------------------ textures */
+#ifdef HLE_VITA
+/* MEGAMIX-TEXLRU: the images stay until the room runs out, then the one unused for the longest time goes (before:
+   everything went at once - the next frame converted and uploaded ~30 images again, 0.13-0.18 s at a screen change) */
+static uint32_t texpool_size = TEXPOOL;
+static uint64_t s_evict;
+static void vb_flush(void);
+static void tex_evict(Tex *t)
+{
+    if (st_texptr == (const void *)t) { vb_flush(); st_texptr = NULL; }
+    for (int i = 0; i < NSLOT; i++)
+        if (slots[i].t == t) {
+            if (slots[i].used && !slots[i].mat) slot_materialize(&slots[i]);
+            slots[i].mat = 1;
+            slots[i].t = NULL;
+        }
+    if (t->gl) { GLuint id = t->gl; glDeleteTextures(1, &id); t->gl = 0; }
+    t->used = 0; t->buf = NULL; t->size = 0; t->gl_gen = 0xFFFFFFFFu; t->pal = 0;
+    texpool_used = 0;
+    for (int i = 0; i < NTEX; i++) if (tex[i].used) texpool_used += (tex[i].size + 63u) & ~63u;
+    gen++;                                                     /* the "same texture as before" shortcuts look again */
+    s_evict++;
+}
+static Tex *tex_oldest(void)                                   /* never the newest: it is the one being filled */
+{
+    Tex *o = NULL;
+    for (int i = 0; i < NTEX; i++) if (tex[i].used && tex[i].lru != lru_clock && (!o || (int32_t)(tex[i].lru - o->lru) < 0)) o = &tex[i];
+    return o;
+}
+static uint8_t *pool_take(uint32_t n)
+{
+    n = (n + 63u) & ~63u;
+    for (;;) {
+        uint32_t off = 0;
+        if (texpool_used + n <= texpool_size)
+            for (int i = 0; i < NTEX && off + n <= texpool_size; i++) {
+                if (!tex[i].used || !tex[i].buf) continue;
+                uint32_t a = (uint32_t)(tex[i].buf - texpool), e = a + ((tex[i].size + 63u) & ~63u);
+                if (a < off + n && off < e) { off = e; i = -1; }   /* taken: after it, look at all again */
+            }
+        else off = texpool_size;
+        if (off + n <= texpool_size) { texpool_used += n; return texpool + off; }
+        Tex *o = tex_oldest();
+        if (!o) return texpool;                                /* not reachable: one image is at most 4 MB */
+        tex_evict(o);
+    }
+}
+static Tex *tex_slot(void)
+{
+    for (int i = 0; i < NTEX; i++) if (!tex[i].used) { tex[i].buf = NULL; tex[i].size = 0; return &tex[i]; }
+    Tex *o = tex_oldest();
+    if (!o) o = &tex[0];
+    tex_evict(o);
+    return o;
+}
+#else
 static void pool_reset(void)
 {
     if (list_open) list_flush();
@@ -747,6 +936,7 @@ static Tex *tex_slot(void)
     pool_reset();
     return &tex[0];
 }
+#endif
 
 static uint32_t range_gen(uint32_t pg0, uint32_t pg1)
 {
@@ -767,6 +957,9 @@ static void convert_t8(uint8_t *out, uint32_t tbp, uint32_t tbw, uint32_t h, uin
             const uint8_t *src = vb + (blk << 8);
             uint32_t rows = h - by < 16 ? h - by : 16;
             s_conv_px += rows * 16u;
+#ifdef NEON_BLOCKS
+            if (rows == 16) { t8_block(out + by * w + bx, w, (const uint32_t *)src); continue; }   /* MEGAMIX-TEXLRU */
+#endif
             for (uint32_t r = 0; r < rows; r++) {
                 uint8_t *d = out + (by + r) * w + bx;
                 const uint8_t *c = ct8[r];
@@ -776,6 +969,13 @@ static void convert_t8(uint8_t *out, uint32_t tbp, uint32_t tbw, uint32_t h, uin
     sceKernelDcacheWritebackRange(out, w * h);
 }
 
+#ifdef HLE_VITA
+#define TEX_USED(t, n) ((t)->lru = ++lru_clock, (t)->size = (n))
+#define TEX_HIT(t) ((t)->lru = ++lru_clock)
+#else
+#define TEX_USED(t, n) ((void)0)
+#define TEX_HIT(t) ((void)0)
+#endif
 /* a linear 8-bit texture (buffer width = tbw * 64) for PSMT8 at tbp, rows 0..h-1 */
 static Tex *texture_t8(uint32_t tbp, uint32_t tbw, uint32_t h)
 {
@@ -790,12 +990,14 @@ static Tex *texture_t8(uint32_t tbp, uint32_t tbw, uint32_t h)
             t->used = 1; t->imm = 1; t->fmt = 0; t->tbp = tbp; t->tbw = tbw; t->w = tbw * 64u; t->h = rows;
             t->hash = s->hash; t->dbw = s->dbw; t->uh = s->h; t->list = 0;
             t->gen = 0x80000000u | (uint32_t)(t - tex);
+            TEX_USED(t, t->w * alloc);
             t->buf = pool_take(t->w * alloc);
             convert_t8(t->buf, tbp, tbw, rows, 0);
             s->t = t;
             s_conv++;
             t_conv += sceKernelGetSystemTimeLow() - t0;
         }
+        TEX_HIT(s->t);
         return s->t;
     }
     /* 2. by address: converted again when the GS memory under it changed */
@@ -805,12 +1007,14 @@ static Tex *texture_t8(uint32_t tbp, uint32_t tbw, uint32_t h)
     for (int i = 0; i < NTEX; i++)
         if (tex[i].used && !tex[i].imm && !tex[i].fmt && tex[i].tbp == tbp && tex[i].tbw == tbw && tex[i].h == h) { t = &tex[i]; break; }
     uint32_t g = range_gen(pg0, pg1);
+    if (t) TEX_HIT(t);
     if (t && t->gen >= g) return t;                            /* unchanged */
     if (t && t->list == (uint32_t)list_id && list_open) list_flush();   /* the GE still has to read the old one */
     uint32_t since = 0;
     if (!t) {
         t = tex_slot();
         t->used = 1; t->imm = 0; t->fmt = 0; t->tbp = tbp; t->tbw = tbw; t->w = tbw * 64u; t->h = h; t->list = 0;
+        TEX_USED(t, t->w * h);
         t->buf = pool_take(t->w * h);
     } else since = t->gen;
     convert_t8(t->buf, tbp, tbw, h, since);
@@ -855,11 +1059,13 @@ static Tex *texture_ct32(uint32_t tbp, uint32_t tbw, uint32_t h)
     for (int i = 0; i < NTEX; i++)
         if (tex[i].used && tex[i].fmt == 1 && tex[i].tbp == tbp && tex[i].tbw == tbw && tex[i].h == h) { t = &tex[i]; break; }
     uint32_t g = range_gen(pg0, pg1), since = 0;
+    if (t) TEX_HIT(t);
     if (t && t->gen >= g) return t;                            /* unchanged */
     if (!t) {
         t = tex_slot();
         t->used = 1; t->imm = 0; t->fmt = 1; t->tbp = tbp; t->tbw = tbw; t->w = w; t->h = h; t->list = 0;
         t->gl_gen = 0xFFFFFFFFu;
+        TEX_USED(t, w * h * 4u);
         t->buf = pool_take(w * h * 4u);
     } else since = t->gen;
     convert_ct32((uint32_t *)t->buf, tbp, tbw, w, h, since);
@@ -926,13 +1132,26 @@ static void gl_check(const char *where)                        /* the first GL e
     GLenum e = glGetError();
     if (e != GL_NO_ERROR && gl_err_said < 24) { gl_err_said++; LOG("gsge: GL error %04x after %s\n", (unsigned)e, where); }
 }
+/* MEGAMIX-TEXLRU: one graphics call that took long (a program read from the card, memory...), for the log */
+static void gl_slow(uint32_t t0, const char *what, uint32_t n)
+{
+    uint32_t us = sceKernelGetSystemTimeLow() - t0;
+    static unsigned said;
+    if (us < 15000 || said >= 60) return;
+    said++;
+    LOG("gsge: slow: frame %llu: %s took %u.%u ms (%u; texture %d, alpha test %x, blend %x, %u KB of images)\n",
+        (unsigned long long)s_frames, what, (unsigned)(us / 1000), (unsigned)(us / 100 % 10), (unsigned)n, st_texon,
+        (unsigned)st_atest, (unsigned)st_blend, (unsigned)(texpool_used >> 10));
+}
 static void vb_flush(void)
 {
     if (!vb_n) return;
+    uint32_t tg0 = sceKernelGetSystemTimeLow();
     glVertexPointer(3, GL_FLOAT, sizeof(VglVert), &vb[0].x);
     glTexCoordPointer(2, GL_FLOAT, sizeof(VglVert), &vb[0].u);
     glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(VglVert), &vb[0].color);
     glDrawArrays(GL_TRIANGLES, 0, vb_n);
+    gl_slow(tg0, "glDrawArrays", (uint32_t)vb_n);
     if (s_draws < 64) gl_check("glDrawArrays");
     vb_n = 0;
     s_draws++;
@@ -1069,6 +1288,7 @@ static void bind_texture(Tex *t, const uint32_t *clut)
     if (!use_pal && need_pal) need_upload = 1;                 /* the expanded copy depends on the palette */
     if (st_texon == 1 && st_texptr == t && !need_upload && !need_pal) return;
     vb_flush();
+    uint32_t tg0 = sceKernelGetSystemTimeLow();
     if (st_texon != 1) { glEnable(GL_TEXTURE_2D); st_texon = 1; }
     if (!t->gl) { GLuint id; glGenTextures(1, &id); t->gl = id; }
     glBindTexture(GL_TEXTURE_2D, t->gl);
@@ -1106,6 +1326,7 @@ static void bind_texture(Tex *t, const uint32_t *clut)
     if (need_pal) t->pal = pal;
     st_texptr = t;
     t->list = (uint32_t)list_id;
+    gl_slow(tg0, "texture upload", t->w * t->h);
 }
 
 /* MEGAMIX-CT32: the GL copy of an RGBA (PSMCT32) texture, uploaded again when its content changed */
@@ -1114,6 +1335,7 @@ static void bind_rgba(Tex *t)
     int need = !t->gl || t->gl_gen != t->gen || t->gl_w != t->w || t->gl_h != t->h;
     if (st_texon == 1 && st_texptr == t && !need) return;
     vb_flush();
+    uint32_t tg0 = sceKernelGetSystemTimeLow();
     if (st_texon != 1) { glEnable(GL_TEXTURE_2D); st_texon = 1; }
     if (!t->gl) { GLuint id; glGenTextures(1, &id); t->gl = id; }
     glBindTexture(GL_TEXTURE_2D, t->gl);
@@ -1130,6 +1352,7 @@ static void bind_rgba(Tex *t)
     }
     st_texptr = t;
     t->list = (uint32_t)list_id;
+    gl_slow(tg0, "texture upload", t->w * t->h);
 }
 
 /* MEGAMIX-MOVIETEX: a texture whose memory the decoder thread writes (linear RGBA) */
@@ -1138,6 +1361,7 @@ int gsge_movie_alloc(MoviePic *p, uint32_t w, uint32_t h)
     if (!on) return 0;
     uint32_t st = (w + 63u) & ~63u, rows = (h + 15u) & ~15u;
     vb_flush();
+    uint32_t tg0 = sceKernelGetSystemTimeLow();
     if (p->gl) { GLuint id = p->gl; glDeleteTextures(1, &id); p->gl = 0; }
     p->px = NULL;
     uint32_t *z = (uint32_t *)calloc(st * rows, 4);
@@ -1150,6 +1374,7 @@ int gsge_movie_alloc(MoviePic *p, uint32_t w, uint32_t h)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     st_texptr = NULL;                                          /* another texture is bound now */
+    gl_slow(tg0, "movie texture", st * rows);
     SceGxmTexture *gt = vglGetGxmTexture(GL_TEXTURE_2D);
     p->gl = id;
     p->filt = -1;
@@ -1960,6 +2185,41 @@ static void *part_alloc(uint32_t n, const char *name)
 #endif
 }
 
+#ifdef HLE_VITA
+/* MEGAMIX-TEXLRU: vitaGL reads (the first time ever: compiles) the GPU program of each drawing state when it is first
+   used, and keeps it until the game closes. In the middle of the game that read waits for the card, busy with the song's
+   video and sound: a pause. So every state the game uses is drawn once here, as triangles with no area. */
+static void prewarm(void)
+{
+    static const GLenum fn[7] = {GL_ALWAYS, GL_LESS, GL_LEQUAL, GL_EQUAL, GL_GEQUAL, GL_GREATER, GL_NOTEQUAL};
+    static uint32_t px[64];
+    uint32_t t0 = sceKernelGetSystemTimeLow();
+    GLuint id;
+    memset(px, 0, sizeof px);
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    for (int tx = 0; tx < 2; tx++) {
+        if (tx) glEnable(GL_TEXTURE_2D); else glDisable(GL_TEXTURE_2D);
+        for (int a = 0; a < 7; a++) {
+            if (a) { glEnable(GL_ALPHA_TEST); glAlphaFunc(fn[a], 0.5f); } else glDisable(GL_ALPHA_TEST);
+            for (int b = 0; b < 4; b++) {
+                if (b) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+                glBlendEquation(b == 3 ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD);
+                glBlendFunc(GL_SRC_ALPHA, b == 1 ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE);
+                for (int i = 0; i < 3; i++) vb_put(0, 0, 0, 0, 0);
+                vb_flush();
+            }
+        }
+    }
+    glDisable(GL_TEXTURE_2D); glDisable(GL_ALPHA_TEST); glDisable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glDeleteTextures(1, &id);
+    gl_check("prewarm");
+    LOG("gsge: drawing states ready in %u ms\n", (unsigned)((sceKernelGetSystemTimeLow() - t0) / 1000));
+}
+#endif
+
 void gsge_init(void)
 {
     const char *v = hle_cfg_get("gsge");
@@ -1976,7 +2236,11 @@ void gsge_init(void)
     if ((v = hle_cfg_get("gsge_trace")) != NULL) tr_first = (uint32_t)atoi(v);
     if ((v = hle_cfg_get("gsge_trace_n")) != NULL) tr_n = (uint32_t)atoi(v);
     vram = (uint32_t *)part_alloc(VRAM_WORDS * 4, "gsge_vram");
+#ifdef HLE_VITA
+    while (!(texpool = (uint8_t *)part_alloc(texpool_size, "gsge_tex")) && texpool_size > (6u << 20)) texpool_size -= 2u << 20;
+#else
     texpool = (uint8_t *)part_alloc(TEXPOOL, "gsge_tex");
+#endif
     if (!vram || !texpool) { LOG("gsge: not enough memory - the GE renderer stays off\n"); return; }
     memset(vram, 0, VRAM_WORDS * 4);
 #ifdef HLE_VITA
@@ -2013,6 +2277,7 @@ void gsge_init(void)
     glDepthMask(GL_TRUE);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     for (int i = 0; i < NTEX; i++) { tex[i].gl = 0; tex[i].gl_gen = 0xFFFFFFFFu; tex[i].pal = 0; }
+    prewarm();
     menu_apply();
 #else
     sceGuInit();
@@ -2038,8 +2303,8 @@ void gsge_init(void)
     on = 1;
     list_begin();
 #ifdef HLE_VITA
-    LOG("gsge: vitaGL renderer on (GS 640x480 -> %dx%d centred on %dx%d; 4 MB GS memory + 6 MB textures; %s, "
-        "filter %s)\n", (int)(640.0f * SC), SCR_H, SCR_W, SCR_H,
+    LOG("gsge: vitaGL renderer on (GS 640x480 -> %dx%d centred on %dx%d; 4 MB GS memory + %u MB textures; %s, "
+        "filter %s)\n", (int)(640.0f * SC), SCR_H, SCR_W, SCR_H, (unsigned)(texpool_size >> 20),
         use_pal ? "paletted textures (gsge_pal=1)" : "textures expanded on the CPU (gsge_pal=0)",
         filt == GL_LINEAR ? "linear" : "nearest");
 #else
@@ -2075,8 +2340,9 @@ void gsge_report(void)
         (unsigned long long)s_upload_changed_px, (unsigned long long)s_conv, (unsigned long long)s_conv_px,
         (unsigned long long)(t_upload / 1000), (unsigned long long)(t_conv / 1000), (unsigned long long)(t_sync / 1000));
 #ifdef HLE_VITA
-    LOG("gsge: vitaGL: %llu draw calls, %llu texture uploads\n", (unsigned long long)s_draws,
-        (unsigned long long)s_gl_uploads);
+    LOG("gsge: vitaGL: %llu draw calls, %llu texture uploads; images kept: %u KB of %u, %llu retired, %llu made without "
+        "the GS memory\n", (unsigned long long)s_draws, (unsigned long long)s_gl_uploads, (unsigned)(texpool_used >> 10),
+        (unsigned)(texpool_size >> 10), (unsigned long long)s_evict, (unsigned long long)s_direct);
 #endif
     LOG("gsge: %llu triangles, %llu triangles skipped, %llu alpha-test changes\n", (unsigned long long)s_tris,
         (unsigned long long)s_tri_skipped, (unsigned long long)s_atest);

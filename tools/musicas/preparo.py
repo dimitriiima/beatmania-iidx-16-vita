@@ -338,7 +338,7 @@ def make_outputs(root, builder, base, out, files, iso):
 
 def main():
     ap = argparse.ArgumentParser(description="Prepara o EMPRESS MEGAMIX para o PS2RC (Vita/PSP)")
-    ap.add_argument("--root", default="C:/ps2rc_work" if os.path.isdir("C:/ps2rc_work") else "/c/ps2rc_work")
+    ap.add_argument("--root", default="C:/iidx16vita")
     ap.add_argument("--iso", help="a ISO original do EMPRESS (Disc 1); sem ela, a ISO e remontada do disco extraido")
     ap.add_argument("--sem-conferir", action="store_true", help="pula a conferencia da ISO inteira")
     ap.add_argument("--refazer-imagem", action="store_true", help="gera a imagem de novo (ex.: depois de mudar o launcher.cfg)")
