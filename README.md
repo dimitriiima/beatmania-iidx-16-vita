@@ -65,7 +65,8 @@ com ele ligado, a música é jogada normalmente, mas o recorde não é salvo.
 - um PS Vita com HENkaku/Enso, VitaShell e `libshacccg.suprx`;
 - no Windows, o [MSYS2](https://www.msys2.org), terminal **CLANG64**, com
   `pacman -S git make mingw-w64-clang-x86_64-python`;
-- o [VitaSDK](https://vitasdk.org), com `vdpm vitaGL vitaShaRK SceShaccCgExt math-neon taihen`.
+- o [VitaSDK](https://vitasdk.org), com `vdpm taihen`. O instalador baixa a vitaGL na versão testada, só para este
+  projeto; a do VitaSDK não muda.
 
 **Passos:**
 

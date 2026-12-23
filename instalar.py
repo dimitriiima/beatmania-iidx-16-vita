@@ -25,7 +25,7 @@ Opcoes:
 Nada do que ele gera pode ser publicado: sao arquivos e codigo do seu disco.
 No Windows, rode no terminal MSYS2 CLANG64. So usa a biblioteca padrao do Python (3.11 ou mais novo).
 """
-import argparse, hashlib, json, os, re, shutil, struct, subprocess, sys, time, zlib
+import argparse, filecmp, hashlib, io, json, os, re, shutil, struct, subprocess, sys, tarfile, time, urllib.request, zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -38,6 +38,13 @@ ISO_SHA256 = "9adf96aedf66e0e9906a0a8827d7380c20710c7d6580f9ef3ab627fefc5ae6ab"
 ELF_SHA256 = "0daef4193e51ed3c49f49db9d84aa673d9aab783d004bec4fa6a02f6d520914f"
 VGL = {"include": ["vitaGL.h", "vitashark.h", "shacccg_ext.h", "math_neon.h"],
        "lib": ["libvitaGL.a", "libvitashark.a", "libSceShaccCgExt.a", "libmathneon.a"]}
+VGL_NEW = "vglForceAllocAligned"                              # in vitaGL.h since october 2026: older versions do not serve
+# vitaGL and what it needs: the vitasdk's own packages, always the versions this port was tested with
+VGL_URL = "https://github.com/vitasdk/vitasdk-autobuild/releases/download/packages-2026.08-snapshot-20261215.92.1/"
+VGL_PKGS = {"vitaGL-0.0.0.r1574.ga226645-1-vita.pkg.tar.xz": "da89b906a938117a3c8e0dd581d9e9e8175ce82c7a81690e37590ddd140b0414",
+            "vitaShaRK-1.7-1-vita.pkg.tar.xz": "d41879db12c8e1434dc41d9936b14701a9d064b24b8b1c56a74680099db632a9",
+            "SceShaccCgExt-1.0.1-2-vita.pkg.tar.xz": "535bd8d6845d2ec6e9924efba98c1b8cb7432fffdc84ce07dc164442d5cdd148",
+            "libmathneon-0.0.0.r11.g0faab81-1-vita.pkg.tar.xz": "a95d46d74f6e7acab5986592aec2432f8395af0975551d29dfe9a04421e25184"}
 WIN = os.name == "nt" or sys.platform in ("cygwin", "msys")
 TOTAL = 8
 
@@ -132,12 +139,8 @@ def check_tools(root):
         for t in ("arm-vita-eabi-gcc", "vita-elf-create", "vita-make-fself", "vita-mksfoex", "vita-pack-vpk"):
             if not shutil.which(t, path=str(sdk / "bin")):
                 bad.append("VitaSDK sem o %s: instalacao incompleta (%s)" % (t, posix(sdk)))
-        miss = [f for sub, fs in VGL.items() for f in fs if not (sdk / "arm-vita-eabi" / sub / f).is_file()]
-        h = sdk / "arm-vita-eabi" / "include" / "vitaGL.h"
-        if miss:
-            bad.append("faltam bibliotecas do Vita (%s): vdpm vitaGL vitaShaRK SceShaccCgExt math-neon taihen" % ", ".join(miss))
-        elif "GL_COLOR_INDEX8_EXT" not in h.read_text(errors="replace"):
-            bad.append("a vitaGL do VitaSDK e antiga demais: atualize com  vdpm vitaGL")
+        if not (sdk / "arm-vita-eabi" / "lib" / "libtaihen_stub.a").is_file():
+            bad.append("falta a biblioteca taihen no VitaSDK: vdpm taihen")
     free = shutil.disk_usage(root).free / 1e9
     need = 1 if (root / "megamix" / "vita" / "megamix" / "assets.txt").is_file() or (root / "megamix" / "base" / "megamix-package.json").is_file() else 6
     if free < need:
@@ -148,6 +151,44 @@ def check_tools(root):
         die("%d coisa(s) para resolver antes de comecar" % len(bad))
     say("  ferramentas certas; VitaSDK em %s; %.0f GB livres" % (posix(sdk), free))
     return sdk
+
+
+def vgl_ok(top):
+    h = top / "include" / "vitaGL.h"
+    return all((top / sub / f).is_file() for sub, fs in VGL.items() for f in fs) and VGL_NEW in h.read_text(errors="replace")
+
+
+def graphics_libs(root, sdk):
+    """The folder (include/ + lib/) of vitaGL and the libraries it needs, for this project alone: the VitaSDK stays as it is.
+    Only when they cannot be downloaded, the VitaSDK's own - if they are new enough."""
+    own, top = root / "vitagl", sdk / "arm-vita-eabi"
+    if vgl_ok(own):
+        return own
+    say("  baixando a vitaGL (so para este projeto: o VitaSDK nao muda) ...")
+    part = root / "vitagl.baixando"
+    shutil.rmtree(part, ignore_errors=True)
+    try:
+        for name, want in VGL_PKGS.items():
+            data = urllib.request.urlopen(VGL_URL + name, timeout=120).read()
+            if hashlib.sha256(data).hexdigest() != want:
+                raise OSError("%s difere do esperado" % name)
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:xz") as t:
+                for m in t:
+                    q = m.name.split("/")
+                    if m.isfile() and len(q) > 1 and q[-1] in VGL.get(q[-2], ()):
+                        d = part / q[-2] / q[-1]
+                        d.parent.mkdir(parents=True, exist_ok=True)
+                        d.write_bytes(t.extractfile(m).read())
+        if not vgl_ok(part):
+            raise OSError("pacotes incompletos")
+    except (OSError, tarfile.TarError) as e:
+        if vgl_ok(top):
+            say("  nao consegui baixar (%s): uso a vitaGL do VitaSDK" % e)
+            return top
+        die("nao consegui baixar a vitaGL (%s), e a do VitaSDK falta ou e antiga" % e)
+    shutil.rmtree(own, ignore_errors=True)
+    os.replace(part, own)
+    return own
 
 
 # ------------------------------------------------------------------------------------------------ 2. PS2RC + packs
@@ -195,11 +236,13 @@ def get_ps2rc(root, done, sdk):
     text = '#define MMX_VERSION "%s"\n' % v
     if not vh.is_file() or vh.read_text() != text:
         vh.write_text(text)
+    libs = graphics_libs(root, sdk)
     for sub, fs in VGL.items():
         for f in fs:
             d = ps2 / "lib" / "vitagl" / sub / f
-            s = sdk / "arm-vita-eabi" / sub / f
-            if not d.is_file() or d.stat().st_size != s.stat().st_size or d.stat().st_mtime < s.stat().st_mtime:
+            s = libs / sub / f
+            if not d.is_file() or not filecmp.cmp(s, d, shallow=False):
+                shutil.rmtree(root / "build" / "obj" / "hle", ignore_errors=True)      # compiled with the other version
                 d.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(s, d)
     disc = posix(root / "discs" / "SLPM-55221")

@@ -67,7 +67,8 @@ full installation on a clean PC has not been done yet.
 - a PS Vita with HENkaku/Enso, VitaShell and `libshacccg.suprx`;
 - on Windows, [MSYS2](https://www.msys2.org), the **CLANG64** terminal, with
   `pacman -S git make mingw-w64-clang-x86_64-python`;
-- [VitaSDK](https://vitasdk.org), with `vdpm vitaGL vitaShaRK SceShaccCgExt math-neon taihen`.
+- [VitaSDK](https://vitasdk.org), with `vdpm taihen`. The installer downloads the tested version of vitaGL for this
+  project alone; the one in the VitaSDK stays as it is.
 
 **Steps:**
 
