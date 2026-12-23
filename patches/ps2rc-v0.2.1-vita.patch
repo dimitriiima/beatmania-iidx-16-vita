@@ -73,10 +73,10 @@ index 46f0d70..866f8ba 100644
  uint64_t hle_hitch_now_us(void)
 diff --git a/hle/core/hle_hostfs.c b/hle/core/hle_hostfs.c
 new file mode 100644
-index 0000000..4913137
+index 0000000..befd705
 --- /dev/null
 +++ b/hle/core/hle_hostfs.c
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,337 @@
 +/* hle_hostfs.c - "host:" files (MEGAMIX-HOSTFS): the PCSX2 HostFs device a game (or a mod built for HostFs) opens
 + * through fileio. host:<path> is served, in this order, from
 + *   1. a file written during this run (kept in memory after the write; written through to the data folder),
@@ -309,7 +309,7 @@ index 0000000..4913137
 + * never runs ahead of real time). hle_pack_loader(): 1 = the running guest thread may wait here (never one that the
 + * game terminates). A read served from RAM still lets the main thread have its frame. ps2rc.cfg: async_read = 0: off. */
 +int hle_pack_loader(void) __attribute__((weak));
-+int hle_plat_aread(int h, uint64_t off, void *dst, uint32_t n) __attribute__((weak));   /* 1 = started, 0 = read it now, -1 = and do not wait */
++int hle_plat_aread(int h, uint64_t off, void *dst, uint32_t n) __attribute__((weak));   /* 1 = started, 0 = read it now, -1 = and do not wait, -2 = ask again */
 +int hle_plat_aread_done(int64_t *r) __attribute__((weak));
 +static void wait_1ms(void)
 +{
@@ -328,6 +328,7 @@ index 0000000..4913137
 +    int64_t r;
 +    busy = 1;
 +    int a = hle_plat_aread ? hle_plat_aread(h, off, dst, n) : 0;
++    for (int i = 0; a == -2 && i < 500; i++) { wait_1ms(); a = hle_plat_aread(h, off, dst, n); }   /* MEGAMIX-STREAMWAIT: on its way */
 +    if (a > 0) {
 +        do wait_1ms(); while (!hle_plat_aread_done(&r));
 +    } else if (a < 0) {
@@ -477,7 +478,7 @@ index 784696f..542e1b9 100644
      hle_sched_init(entry);
  }
 diff --git a/hle/core/hle_mmio.c b/hle/core/hle_mmio.c
-index f94d848..a0a7a56 100644
+index f94d848..38e9ad6 100644
 --- a/hle/core/hle_mmio.c
 +++ b/hle/core/hle_mmio.c
 @@ -64,11 +64,26 @@ static int chan_of(uint32_t off)
@@ -588,7 +589,23 @@ index f94d848..a0a7a56 100644
  /* ------------------------------------------------------------------ scratchpad DMA (the only DMA that moves data)
     DMA addresses are physical, decoded like PCSX2 (pcsx2/Dmac.cpp dmaGetAddr / SPRdmaGetAddr): bit 31 (tag SPR flag)
     or 0x70000000 -> scratchpad; otherwise & 0x1FFFFFF0: RAM, 0x10000000-0x10003FFF = scratchpad without the flag,
-@@ -166,6 +255,113 @@ static uint64_t tagword(uint32_t a)
+@@ -158,14 +247,134 @@ static void spr_copy_from(uint32_t sadr, uint32_t madr, uint32_t qwc)      /* SP
+     }
+ }
+ 
++/* MEGAMIX-GIFCHAIN: n quadwords that lie in RAM (NULL: the general way) */
++static inline uint8_t *ram_run(uint32_t addr, uint32_t n)
++{
++    uint32_t a = addr & 0x1FFFFFF0u;
++    if ((addr & 0x80000000u) || (addr & 0x70000000u) == 0x70000000u || a >= hle_ram_end || n > (hle_ram_end - a) >> 4) return NULL;
++    return hle_ram + a;
++}
+ static uint64_t tagword(uint32_t a)
+ {
++    { uint8_t *r = ram_run(a, 1); if (r) { uint64_t t; memcpy(&t, r, 8); return t; } }
+     uint64_t v = 0x70000000ull << 0;                 /* unreadable tag: id 7 (end) */
+     uint8_t *p = dma_qw(a);
+     if (p) memcpy(&v, p, 8);
      return v;
  }
  
@@ -596,6 +613,7 @@ index f94d848..a0a7a56 100644
 +static void gif_tap(uint32_t addr, uint32_t n)
 +{
 +    if (!n) return;
++    { uint8_t *r = ram_run(addr, n); if (r) { hle_pack_gif_data(r, n, addr); return; } }   /* MEGAMIX-GIFCHAIN */
 +    uint8_t *p0 = dma_qw(addr), *pl = dma_qw(addr + 16u * (n - 1));
 +    if (p0 && pl == p0 + 16u * (n - 1)) { hle_pack_gif_data(p0, n, addr); return; }
 +    for (uint32_t i = 0; i < n; i++) {
@@ -622,6 +640,10 @@ index f94d848..a0a7a56 100644
 +        case 5: data = tadr + 16; if (asp < 2) retstk[asp++] = data + 16 * n; tadr = addr; break;   /* call */
 +        case 6: data = tadr + 16; if (asp) tadr = retstk[--asp]; else end = 1; break;              /* ret */
 +        default: data = tadr + 16; end = 1; break;                   /* end */
++        }
++        if (id == 2) {                                               /* MEGAMIX-GIFCHAIN: the next packet on its way to the cache */
++            const uint8_t *q = ram_run(tadr, 10);
++            if (q) { __builtin_prefetch(q); __builtin_prefetch(q + 32); __builtin_prefetch(q + 64); __builtin_prefetch(q + 96); __builtin_prefetch(q + 128); }
 +        }
 +        gif_tap(data, n);
 +        if ((tag >> 31) & 1 && (chcr & 0x80)) end = 1;               /* IRQ bit with TIE */
@@ -702,7 +724,7 @@ index f94d848..a0a7a56 100644
  void hle_dma_kick(R5900Ctx *c, int ch)
  {
      PZ_SCOPE(dma);
-@@ -258,6 +454,24 @@ void hle_dma_kick(R5900Ctx *c, int ch)
+@@ -258,6 +467,24 @@ void hle_dma_kick(R5900Ctx *c, int ch)
          }
      } else {
          /* VIF0/VIF1/GIF/IPU/SIF: graphics/MPEG/IOP data is dropped; the transfer completes immediately */
@@ -727,7 +749,7 @@ index f94d848..a0a7a56 100644
          dma_qwords[ch] += qwc;
          madr += 16 * qwc;
          if (ch == 2 && path3_masked) gif_fifo_parked = 1;
-@@ -300,9 +514,17 @@ static void eereg_write(R5900Ctx *c, uint32_t off, uint32_t v)
+@@ -300,9 +527,17 @@ static void eereg_write(R5900Ctx *c, uint32_t off, uint32_t v)
              static const uint32_t div[4] = {1, 16, 256, 9372};
              uint32_t mode = R((off & ~0x7FFu) + 0x10);
              timer_base[t] = hle_vtime / 2 - (uint64_t)(v & 0xFFFF) * div[mode & 3];
@@ -746,7 +768,7 @@ index f94d848..a0a7a56 100644
          return;
      }
      switch (off) {
-@@ -548,6 +770,8 @@ static __attribute__((noinline)) void mem_write128_slow(R5900Ctx *c, uint32_t a,
+@@ -548,6 +783,8 @@ static __attribute__((noinline)) void mem_write128_slow(R5900Ctx *c, uint32_t a,
          if (!path3_masked) gif_fifo_parked = 0;
          return;
      }
@@ -1639,10 +1661,10 @@ index 0000000..e9fe9c1
 +}
 diff --git a/hle/vita/hle_vita.c b/hle/vita/hle_vita.c
 new file mode 100644
-index 0000000..46ca751
+index 0000000..2d9c96f
 --- /dev/null
 +++ b/hle/vita/hle_vita.c
-@@ -0,0 +1,771 @@
+@@ -0,0 +1,781 @@
 +/* hle_vita.c - PS Vita platform layer of the HLE runtime (vitasdk, native ARM VPK) + the entry point.
 + *
 + * Follows hle_plat.h like the host (hle/host/hle_host.c) and PSP (hle/psp/hle_psp.c) layers:
@@ -2105,7 +2127,9 @@ index 0000000..46ca751
 +    }
 +    return 0;
 +}
-+/* 1 = started; 0 = read it now (it is in RAM); -1 = read it now, a stream: the thread should not even give way */
++/* 1 = started; 0 = read it now (it is in RAM); -1 = read it now, a stream: the thread should not even give way;
++   -2 = MEGAMIX-STREAMWAIT: a stream whose data is not here yet: ask again in a moment (a song's movie begins with 11 reads
++   of 64 KB in a row, faster than the card: the game stood still for 90 ms) */
 +int hle_plat_aread(int h, uint64_t off, void *dst, uint32_t n)
 +{
 +    static int st = -1;
@@ -2120,7 +2144,15 @@ index 0000000..46ca751
 +    io_lock_game();
 +    int f = rc_fid(h), r = 1;
 +    if (f >= 0 && rc_has(f, off, n)) r = 0;
-+    for (int i = 0; ra_state > 0 && i < RA_SLOTS; i++) if (ra[i].h == h && off == ra[i].rpos && !ra[i].bad) r = -1;
++    for (int i = 0; ra_state > 0 && i < RA_SLOTS; i++) if (ra[i].h == h && off == ra[i].rpos && !ra[i].bad) {
++        sceKernelLockMutex(ra_mtx, 1, NULL);
++        uint64_t have = ra[i].wpos - ra[i].rpos;
++        sceKernelUnlockMutex(ra_mtx, 1);
++        int wait = r != 0 && have < n && n <= RA_SIZE / 2 && off + n <= ra[i].size;
++        r = wait ? -2 : -1;
++        if (wait) sceKernelSignalSema(ra_work, 1);
++        break;
++    }
 +    if (r == 1) {
 +        aj.a = ra_read(h, off, (uint8_t *)dst, n);             /* only counts the sequence here: 0 or 2 */
 +        aj.h = h; aj.f = f; aj.off = off; aj.dst = (uint8_t *)dst; aj.n = n; aj.t0 = now_us();
@@ -3584,10 +3616,10 @@ index 0000000..d0afd62
 +};
 diff --git a/hle/vita/vita_menu.c b/hle/vita/vita_menu.c
 new file mode 100644
-index 0000000..62d9f66
+index 0000000..da7cc27
 --- /dev/null
 +++ b/hle/vita/vita_menu.c
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,273 @@
 +/* vita_menu.c - the in-game settings menu of the Vita build (VITA-MENU), see vita_menu.h.
 + * Drawn with vitaGL over the game's picture (the renderer calls vmenu_draw before every swap); the text uses an
 + * embedded bitmap font with the Latin-1 accents (vita_font.h). The game keeps running while the menu is open, but
@@ -3833,6 +3865,14 @@ index 0000000..62d9f66
 +    quad(X, Y + 70 + sel * 46 - 6, X + W, Y + 70 + sel * 46 + 34, 0, 0, 0, 0, 0xFF8C4ABEu);   /* selection */
 +    flush(0);
 +    text(X + 16, Y + 10, "PS2RC - Configurações", 0xFFFFFFFFu, 1.0f);
++#ifdef HLE_MEGAMIX
++    {   /* MEGAMIX-MENUVER: which version is installed */
++        const char *mmx_version(void);
++        char ver[64];
++        snprintf(ver, sizeof ver, "versão %s", mmx_version());
++        text(X + W - 16 - (float)(strlen(ver) - 1) * VFONT_CW * 0.75f, Y + 14, ver, 0xFFE8D8F0u, 0.75f);
++    }
++#endif
 +    char line[96];
 +    const char *items[IT_N];
 +    char b0[96], b1[96], b2[96], b3[96];

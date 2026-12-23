@@ -286,6 +286,12 @@ static void vb_flush(void);
 static void menu_apply(void);
 static void gl_slow(uint32_t t0, const char *what, uint32_t n);
 static int st_depth = -1;                                      /* MEGAMIX-ZBUF: the depth state set (-1: unknown) */
+#ifdef HLE_MEGAMIX                                             /* MEGAMIX-HEAVYPROF (mmx_heavy.c) */
+extern int mmx_heavy_list;
+extern volatile int mmx_in_gif;
+void mmx_heavy_frame(uint32_t us, uint32_t sprites, uint32_t gif_us);
+void mmx_heavy_sprite(uint32_t tme, uint32_t tbp, uint32_t psm, float x0, float y0, float x1, float y1, float u, float v, uint32_t col);
+#endif
 #endif
 static void frame_present(void)
 {
@@ -307,6 +313,9 @@ static void frame_present(void)
               (unsigned long long)s_frames, (unsigned)(fr / 1000), (unsigned)(fr / 100 % 10), (unsigned)(up / 1000), (unsigned)(up / 100 % 10),
               (unsigned)(sw / 1000), (unsigned)(sw / 100 % 10), (unsigned)(s_sprites - p_spr), (unsigned)(s_tris - p_tri), (unsigned)(s_draws - p_dr));
       }
+#ifdef HLE_MEGAMIX
+      if (s_frames > 300) mmx_heavy_frame(fr, (uint32_t)(s_sprites - p_spr), up);
+#endif
       last = now; p_spr = s_sprites; p_tri = s_tris; p_dr = s_draws; p_up = t_upload; }
     if (g_menu_gen != vmenu_gen) menu_apply();
     if (s_frames < 3 || s_frames == 60 || s_frames == 600)
@@ -1355,6 +1364,7 @@ static void bind_rgba(Tex *t)
     gl_slow(tg0, "texture upload", t->w * t->h);
 }
 
+static void qs_forget(void);
 /* MEGAMIX-MOVIETEX: a texture whose memory the decoder thread writes (linear RGBA) */
 int gsge_movie_alloc(MoviePic *p, uint32_t w, uint32_t h)
 {
@@ -1362,6 +1372,7 @@ int gsge_movie_alloc(MoviePic *p, uint32_t w, uint32_t h)
     uint32_t st = (w + 63u) & ~63u, rows = (h + 15u) & ~15u;
     vb_flush();
     uint32_t tg0 = sceKernelGetSystemTimeLow();
+    qs_forget();                                               /* MEGAMIX-QUICKSPRITE: another texture is bound */
     if (p->gl) { GLuint id = p->gl; glDeleteTextures(1, &id); p->gl = 0; }
     p->px = NULL;
     uint32_t *z = (uint32_t *)calloc(st * rows, 4);
@@ -1531,6 +1542,9 @@ static void bind_texture(Tex *t, int part, uint32_t th_ge, const uint32_t *clut)
 
 #endif   /* HLE_VITA */
 
+#ifdef HLE_VITA
+static const Tex *qs_last;                                     /* MEGAMIX-QUICKSPRITE: the texture of the last sprite drawn here */
+#endif
 static void draw_sprite(void)
 {
     int ctxn = (int)bits(r_prim, 9, 1);
@@ -1552,6 +1566,9 @@ static void draw_sprite(void)
     if (st_shade != 0) { sceGuShadeModel(GU_FLAT); st_shade = 0; }
 #endif
     s_sprites++;
+#if defined(HLE_VITA) && defined(HLE_MEGAMIX)
+    if (mmx_heavy_list) mmx_heavy_sprite((uint32_t)tme, tme ? (uint32_t)bits(c->tex0, 0, 14) : 0, tme ? (uint32_t)bits(c->tex0, 20, 6) : 0, x0, y0, x1, y1, u0, v0, col);
+#endif
     if (!tme) {
         uint32_t a = col >> 24;
         a = a >= 0x80 ? 255 : a * 2;
@@ -1606,6 +1623,7 @@ static void draw_sprite(void)
     bind_texture(t, clut);                                     /* one piece: no split at u = 512 */
     sprite_depth(c, vq[1].z);                                  /* MEGAMIX-ZBUF */
     vgl_sprite(t, x0, y0, x1, y1, u0, v0, u1, v1, vc);
+    qs_last = t;                                               /* MEGAMIX-QUICKSPRITE */
     return;
 #endif
 #ifndef HLE_VITA
@@ -1793,6 +1811,54 @@ static void write_reg(uint32_t adr, uint64_t v)
 #ifdef HLE_VITA
 /* MEGAMIX-FASTTRI */
 static int tag_fast;                                           /* the open tag has only vertex registers */
+/* MEGAMIX-QUICKSPRITE: the game's own sprite library sends every sprite as the same packet of 9 quadwords (TEX0, ALPHA,
+ * colour, UV, XYZ, UV, XYZ, ALPHA). When one follows another with the same texture and blending and nothing in between,
+ * the state is there already: only the six vertices are made (some songs start with 1,216 of them a frame). */
+static struct { int ok, flat; uint64_t tex0, alpha; const Tex *t; int list; uint32_t gen; float iw, ih, ofx, ofy; uint32_t decal; } qs;
+static inline uint64_t qs_u64(const uint8_t *qw, int k) { uint64_t v; memcpy(&v, qw + 8 * k, 8); return v; }
+static void qs_forget(void) { qs.ok = 0; }
+static int qs_shape(const uint8_t *qw)
+{
+    return qs_u64(qw, 0) == 0x10ab400000008008ull && qs_u64(qw, 1) == 0xE && qs_u64(qw, 3) == 0x06 && qs_u64(qw, 5) == 0x42 &&
+           qs_u64(qw, 7) == 0x01 && qs_u64(qw, 9) == 0x03 && qs_u64(qw, 11) == 0x05 && qs_u64(qw, 13) == 0x03 &&
+           qs_u64(qw, 15) == 0x05 && qs_u64(qw, 17) == 0x42;
+}
+static int qs_draw(const uint8_t *qw)                          /* 0: not the same state, the general path */
+{
+    if (!list_open || qs.list != list_id || qs.gen != gen || st_texptr != (const void *)qs.t || st_sc[0] < 0) return 0;
+    uint64_t z1 = qs_u64(qw, 14);
+    if (qs_u64(qw, 2) != qs.tex0 || qs_u64(qw, 4) != qs.alpha || flat_class(&gctx[0], (uint32_t)(z1 >> 32)) != qs.flat) return 0;
+#ifdef HLE_MEGAMIX
+    if (mmx_heavy_list) return 0;
+#endif
+    uint64_t col = qs_u64(qw, 6), uv0 = qs_u64(qw, 8), z0 = qs_u64(qw, 10), uv1 = qs_u64(qw, 12);
+    float x0 = (float)(int)(z0 & 0xFFFF) / 16.0f - qs.ofx, y0 = (float)(int)(z0 >> 16 & 0xFFFF) / 16.0f - qs.ofy;
+    float x1 = (float)(int)(z1 & 0xFFFF) / 16.0f - qs.ofx, y1 = (float)(int)(z1 >> 16 & 0xFFFF) / 16.0f - qs.ofy;
+    float u0 = (float)(int)(uv0 & 0x3FFF) / 16.0f * qs.iw, v0 = (float)(int)(uv0 >> 16 & 0x3FFF) / 16.0f * qs.ih;
+    float u1 = (float)(int)(uv1 & 0x3FFF) / 16.0f * qs.iw, v1 = (float)(int)(uv1 >> 16 & 0x3FFF) / 16.0f * qs.ih;
+    float X0 = g_ox + x0 * g_scx, X1 = g_ox + x1 * g_scx, Y0 = g_oy + y0 * g_scy, Y1 = g_oy + y1 * g_scy;
+    uint32_t vc = fix_alpha(qs.decal ? 0xFFFFFFFFu : col2x((uint32_t)col));
+    g_z = zdepth((uint32_t)(z1 >> 32));
+    if (vb_n + 6 > VB_MAX) {
+        vb_put(X0, Y0, u0, v0, vc); vb_put(X1, Y0, u1, v0, vc); vb_put(X0, Y1, u0, v1, vc);
+        vb_put(X1, Y0, u1, v0, vc); vb_put(X1, Y1, u1, v1, vc); vb_put(X0, Y1, u0, v1, vc);
+    } else {
+        VglVert *p = &vb[vb_n];
+        const float z = g_z;
+        vb_n += 6;
+#define QV(i, X, Y, U, V) p[i].x = X; p[i].y = Y; p[i].z = z; p[i].u = U; p[i].v = V; p[i].color = vc;
+        QV(0, X0, Y0, u0, v0) QV(1, X1, Y0, u1, v0) QV(2, X0, Y1, u0, v1) QV(3, X1, Y0, u1, v0) QV(4, X1, Y1, u1, v1) QV(5, X0, Y1, u0, v1)
+#undef QV
+    }
+    s_sprites++;
+    /* the registers as the packet leaves them */
+    r_rgbaq = col;
+    { uint32_t qb = (uint32_t)(col >> 32); memcpy(&r_q, &qb, 4); }
+    r_uv = uv1;
+    r_z = (uint32_t)(z1 >> 32);
+    gctx[0].alpha = qs_u64(qw, 16);
+    return 1;
+}
 static uint64_t c2_tex0; static uint32_t c2_gen, c2_th; static int c2_list; static Tex *c2_t; static const uint32_t *c2_clut;
 static uint32_t fast_tris(const uint8_t *qw, uint32_t avail)   /* -> quadwords used (0: the general path) */
 {
@@ -2066,6 +2132,7 @@ void gsge_mesh_draw(const GsMeshVert *v, uint32_t n, uint32_t prim)
     r_prim = prim | 3; nv = 0;
     Tex *t = n ? mesh_tex(&clut) : NULL;
     if (!t) return;
+    qs.ok = 0;                                                 /* MEGAMIX-QUICKSPRITE: another state from here */
     if (!list_open) list_begin();
     set_scissor(c);
     set_blend((int)(prim >> 6) & 1, c->alpha);
@@ -2148,7 +2215,16 @@ void hle_pack_gif_data(const uint8_t *qw, uint32_t nqw, uint32_t madr)
     (void)madr;
     if (!on) return;
     dump_gif(qw, nqw, madr);
+#ifdef HLE_VITA
+    int quick = nqw == 9 && !tag.on && qs_shape(qw);           /* MEGAMIX-QUICKSPRITE */
+    if (quick && qs.ok && qs_draw(qw)) return;
+    qs.ok = 0;
+    qs_last = NULL;
+#endif
     uint32_t t0 = sceKernelGetSystemTimeLow();
+#if defined(HLE_VITA) && defined(HLE_MEGAMIX)
+    mmx_in_gif = 1;
+#endif
     for (uint32_t i = 0; i < nqw;) {
         if (tag.on && tag.flg >= 2) {                          /* IMAGE data: the whole run at once */
             uint32_t n = nqw - i < tag.loops ? nqw - i : tag.loops;
@@ -2169,7 +2245,26 @@ void hle_pack_gif_data(const uint8_t *qw, uint32_t nqw, uint32_t madr)
         i++;
     }
     if (xf.on && defer && npend) flush_pending();             /* the source may change after this call */
+#ifdef HLE_VITA
+    if (quick && qs_last && !tag.on) {                         /* the next one can be quick */
+        qs.ok = 1;
+        qs.t = qs_last;
+        qs.list = list_id;
+        qs.gen = gen;
+        qs.tex0 = qs_u64(qw, 2);
+        qs.alpha = qs_u64(qw, 4);
+        qs.decal = bits(qs.tex0, 35, 2) == 1;
+        qs.flat = flat_class(&gctx[0], (uint32_t)(qs_u64(qw, 14) >> 32));
+        qs.iw = 1.0f / (float)qs_last->w;
+        qs.ih = 1.0f / (float)qs_last->h;
+        qs.ofx = bits(gctx[0].xyoffset, 0, 16) / 16.0f;
+        qs.ofy = bits(gctx[0].xyoffset, 32, 16) / 16.0f;
+    }
+#endif
     t_upload += sceKernelGetSystemTimeLow() - t0;
+#if defined(HLE_VITA) && defined(HLE_MEGAMIX)
+    mmx_in_gif = 0;
+#endif
 }
 
 /* ------------------------------------------------------------------ init, shutdown, report */

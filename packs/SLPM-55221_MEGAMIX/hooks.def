@@ -220,3 +220,6 @@ HOOK(007ddbc8, mmx_result_choice)       /* MEGAMIX-RETRY (src/mmx_pad.c) */
 /* ==== MEGAMIX-SOUNDS: the sound data's scrambling undone in native code (src/mmx_sounds.c) ==== */
 HOOK(00140090, mmx_sounds_bank)
 HOOK(0013df80, mmx_sounds_stream)
+
+/* ==== MEGAMIX-TILES: the song screen's panel of 1,216 sprites, made faster (src/mmx_tile.c) ==== */
+HOOK(0012fc30, mmx_tile)

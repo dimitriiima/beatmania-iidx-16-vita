@@ -63,6 +63,8 @@ static int rd(void *ctx, const char *path, void *out, unsigned cap)
     return r == (int64_t)n ? (int)n : -1;
 }
 
+const char *mmx_version(void) { return MMX_VERSION; }     /* MEGAMIX-MENUVER: the Vita menu shows it */
+
 /* ------------------------------------------------------------------ 1. launcher.cfg */
 void mmx_settings_boot(void)
 {
