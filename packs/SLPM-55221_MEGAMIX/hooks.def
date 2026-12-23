@@ -223,3 +223,7 @@ HOOK(0013df80, mmx_sounds_stream)
 
 /* ==== MEGAMIX-TILES: the song screen's panel of 1,216 sprites, made faster (src/mmx_tile.c) ==== */
 HOOK(0012fc30, mmx_tile)
+
+/* ==== MEGAMIX-SNDCOPY: the sound loader's byte copies in native code (src/mmx_sounds.c) ==== */
+HOOK(00140840, mmx_sounds_copy)
+HOOK(00140120, mmx_sounds_head)

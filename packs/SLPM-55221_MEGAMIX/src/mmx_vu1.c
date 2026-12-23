@@ -666,6 +666,7 @@ static uint32_t vif_parse(const uint8_t *b, uint32_t n)        /* -> bytes consu
 typedef struct {
     uint32_t obj, nth, key[4], look;
     uint64_t seen, built;                   /* main-loop iterations: last drawn, last built */
+    int fresh;                              /* MEGAMIX-VU1FRESH: it just came to the screen and has not been drawn yet */
     int used, valid, pending, dirty;        /* pending: 1 = built, waits for its marker, 2 = with the worker */
     int done;                               /* set by the worker */
     uint8_t *job; uint32_t njob, cjob;
@@ -812,6 +813,7 @@ static void collect(Entry *e)               /* a finished drawing becomes the cu
     if (e->pending != 2 || !__atomic_load_n(&e->done, __ATOMIC_ACQUIRE)) return;
     e->front = !e->front;
     e->valid = 1;
+    e->fresh = 0;
     e->pending = 0;
     e->done = 0;
 }
@@ -878,8 +880,12 @@ static void marker(uint32_t k)
         e->pending = 2;
         submit(e, NULL, 0);
     }
-    /* no drawing yet, or the worker is far behind: wait for it */
-    if (e->pending == 2 && (!e->valid || hle_mainloop_iters - e->built > 4)) await(e);
+    /* no drawing yet, or the worker is far behind: wait for it. MEGAMIX-VU1FRESH: not for an object that is new on the screen:
+       a new screen brings 11 at once (20 ms to build, 44 ms on the worker, and the game stood still), under a black or white
+       picture that is only beginning to clear. They come as they get ready, in less than the time of that wait */
+    collect(e);
+    if (e->pending == 2 && hle_mainloop_iters - e->built > (e->fresh ? 12 : e->valid ? 4 : 0)) await(e);
+    else if (e->pending == 2 && !e->valid && !e->fresh) await(e);
     if (e->valid) draw(&e->res[e->front], &st, ok);
 }
 static uint32_t main_cmd(const uint8_t *s, uint32_t n)         /* one command: its bytes, 0 = not complete */
@@ -986,7 +992,7 @@ static Entry *entry_of(uint32_t o)
         if (!f || (f->used && (!e->used || e->seen < f->seen))) f = e;
     }
     if (!f || (f->used && f->seen + 1 >= it)) return NULL;
-    f->used = 1; f->obj = o; f->nth = nth; f->valid = 0; f->pending = 0; f->done = 0; f->dirty = 1; f->seen = 0;
+    f->used = 1; f->obj = o; f->nth = nth; f->fresh = 1; f->valid = 0; f->pending = 0; f->done = 0; f->dirty = 1; f->seen = 0;
     return f;
 }
 /* the builder's packet [a, end): DMA tags and their data -> the VIF bytes, as the DMA controller passes them */
@@ -1025,6 +1031,7 @@ HLE_FN(mmx_vu1_packet)
     for (uint32_t k = 208; k <= 228; k += 4) look = look * 31 + gw(o + k);
     if (e->seen + 3 < it || memcmp(key, e->key, sizeof key)) {  /* a new screen or another mesh: not the old drawing */
         if (e->pending == 2) await(e);
+        e->fresh = !e->valid || e->seen + 3 < it;               /* not one that is on the screen now: that one would blink */
         e->valid = e->pending = 0;
         e->dirty = 1;
     }
@@ -1035,6 +1042,9 @@ HLE_FN(mmx_vu1_packet)
     e->look = look;
     int k = (int)(e - ent);
     int due = !e->pending && (!e->valid || it - e->built >= (uint64_t)rate);
+    static uint64_t b_it, b_us;                                 /* MEGAMIX-VU1FRESH: new objects: a few ms of building a frame */
+    if (b_it != it) { b_it = it; b_us = 0; }
+    if (due && e->dirty && e->fresh && b_us > 3500) due = 0;
     if (due && !e->dirty) {                                     /* the same mesh, new matrices from the stream */
         e->pending = 1;
         e->built = it;
@@ -1052,6 +1062,7 @@ HLE_FN(mmx_vu1_packet)
         e->pending = 1;
         e->dirty = 0;
         e->built = it;
+        b_us += now_us() - t0;
     } else skip_build(o);
     vs_sw(a, 0x10000000u); vs_sw(a + 4, 0);                     /* DMA cnt, no data: VIF MARK (entry), NOP */
     vs_sw(a + 8, 0x07000000u | MARK_ID | (uint32_t)k); vs_sw(a + 12, 0);

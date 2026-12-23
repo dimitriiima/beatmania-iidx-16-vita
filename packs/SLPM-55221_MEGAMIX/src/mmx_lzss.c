@@ -143,6 +143,8 @@ static int start(void)
 }
 #endif
 
+int hle_pack_loader(void);
+void mmx_hitch_arm(void);                                  /* mmx_heavy.c: look at the next 3 seconds */
 static int threads = -1, native = 1;
 static void *group;                                        /* the guest thread inside asset_unpack */
 static double g_ms, g_kb, w_ms, w_kb;
@@ -166,10 +168,23 @@ static void count(double ms, double kb)
     }
 }
 
+/* MEGAMIX-LZSSWAIT: the game's loader thread does not unpack itself: it waits in virtual time for the two workers while the
+ * main thread goes on drawing (a screen's images: 27..63 ms, the game stood still). cfg bm_lzss_wait=0: as before. */
+static void loader_wait(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = hle_cfg_get("bm_lzss_wait"); on = !(v && *v == '0'); }
+    if (!on || !hle_pack_loader() || hle_in_intr) return;
+    while (__atomic_load_n(&done_jobs, __ATOMIC_SEQ_CST) < njob) {
+        hle_alarm_add(hle_vtime + EE_HZ / 1000, 0, 0, 0, ALARM_THREAD_DELAY, hle_cur->id);
+        hle_block(WK_DELAY, 0);
+    }
+}
 static void finish(void)
 {
-    if (!njob) return;
+    if (!njob || group != (void *)hle_cur) return;
     double t0 = hle_host_seconds(), kb = 0;
+    loader_wait();
     while (take()) __atomic_add_fetch(&done_jobs, 1, __ATOMIC_ACQ_REL);
     for (;;) {
         __atomic_exchange_n(&want_done, 1, __ATOMIC_SEQ_CST);
@@ -226,6 +241,7 @@ HLE_FN(mmx_lzss)
 
 HLE_FN(mmx_asset_unpack)
 {
+    mmx_hitch_arm();
     if (group) { fn_007df310__guest(c); return; }
     group = (void *)hle_cur;
     fn_007df310__guest(c);

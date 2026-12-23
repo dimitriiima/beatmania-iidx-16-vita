@@ -23,10 +23,11 @@ Testado em um PS Vita real, com o MEGAMIX.
 | Fundos animados dos menus (VU1) | funciona |
 | MOD MENU e opções que continuam salvas | funciona |
 | Quick Retry (modo FREE) | funciona |
-| Carregamento em segundo plano | funciona; ainda há engasgos curtos (menos de 0,1 s) ao trocar de tela |
-| Salvar pontuações com o MEGAMIX | funciona; no modo FREE, também depois de cada música (com o AUTOSAVE do jogo ligado) |
+| Carregamento em segundo plano | funciona; as trocas de tela quase não param mais (engasgos isolados de menos de 0,1 s) |
+| Salvar pontuações com o MEGAMIX | funciona; no modo FREE, também depois de cada música (com o AUTOSAVE do jogo ligado; leva uns 2 s, com a tela lenta) |
 | Áudio com atraso reduzido (MEGAMIX e port) | funciona |
-| Músicas de outros discos (MEGAMIX) | funciona com músicas escolhidas do PREMIUM BEST; os outros discos ainda não foram testados |
+| Músicas de outros discos (MEGAMIX) | funciona com músicas escolhidas do PREMIUM BEST, mas ainda não pelo `instalar.py`; os outros discos não foram testados |
+| VPK com os arquivos do mod dentro: no Vita, só ele e a ISO | funciona |
 | Compilar do zero só com este repositório | em teste: `instalar.py` (veja abaixo) |
 
 ## Controles no Vita
@@ -75,17 +76,20 @@ python3 instalar.py --iso "C:/caminho/EMPRESS.iso"
 ```
 
 O primeiro comando do instalador só confere as ferramentas. O segundo faz o resto e termina com `=== PRONTO`. Se algo
-parar, rode o mesmo comando de novo: ele continua de onde parou. Depois ligue o Vita no USB pelo VitaShell e copie os
-dados e a ISO (troque `G:` pela letra do cartão):
+parar, rode o mesmo comando de novo: ele continua de onde parou. Da ISO saem os arquivos do MEGAMIX e o código traduzido, e
+tudo isso vai **dentro do VPK**. Para o Vita vão só duas coisas: o VPK e a ISO. Com o Vita no USB pelo VitaShell, este
+comando copia as duas (troque `G:` pela letra do cartão):
 
 ```
 python3 instalar.py --vita G:
 ```
 
-O Vita lê o jogo direto da ISO, que fica em `ux0:data/BM16/` (qualquer nome terminado em `.iso`, sem compactação). Os
-arquivos extraídos em `ux0:data/BM16/disc/` também servem, e só eles são usados com `disc_iso=0` no `ps2rc.cfg`.
+Depois, no VitaShell, instale `ux0:data/BM16/iidx16vita.vpk`. O Vita lê o jogo direto da ISO, que fica em `ux0:data/BM16/`
+(qualquer nome terminado em `.iso`, sem compactação). Nessa pasta o jogo também guarda os saves, as configurações e o
+registro da sessão. Os arquivos extraídos em `ux0:data/BM16/disc/` também servem, e só eles são usados com `disc_iso=0` no
+`ps2rc.cfg`; com `vpk_data=0` os arquivos do MEGAMIX vêm da pasta de dados, e não do VPK.
 
-Tudo fica em `C:/iidx16vita` (mude com `--pasta`). **Não publique nada dessa pasta**: ela é feita do seu disco. Para usar
+Tudo fica em `C:/iidx16vita` (mude com `--pasta`). **Não publique nada dessa pasta, nem o VPK**: tudo é feito do seu disco. Para usar
 ícones seus na tela inicial, coloque uma pasta `sce_sys` nela.
 
 ### O que há no repositório

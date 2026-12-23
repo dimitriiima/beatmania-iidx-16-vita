@@ -3,12 +3,18 @@
  *   fn_00140090(bank)       a song's key sounds, once when the song loads (2 MB and more): on the Vita the translated
  *                           loop stopped the game for 0.13 s
  *   fn_0013df80(p, size)    the music stream, a piece at a time during the song: 11 ms every few seconds
- * Both change bytes 0 and 2 of every 16-byte ADPCM block. */
+ * Both change bytes 0 and 2 of every 16-byte ADPCM block.
+ *
+ * MEGAMIX-SNDCOPY: and its two copy loops, one byte at a time from the last to the first (a screen's sounds: 2..3 MB, 0.1 s):
+ *   fn_00140840(dst, src, n)      returns dst
+ *   fn_00140120(src, n, bank)     the first n (at most 32 KB) bytes of a bank to 0x757600 + bank * 32 KB; returns 0, -1 = too long */
 #include <string.h>
 #include "hle.h"
 
 void fn_00140090__guest(R5900Ctx *c);
 void fn_0013df80__guest(R5900Ctx *c);
+void fn_00140840__guest(R5900Ctx *c);
+void fn_00140120__guest(R5900Ctx *c);
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -59,4 +65,26 @@ HLE_FN(mmx_sounds_stream)
     if (size > 0 && !p) { fn_0013df80__guest(c); return; }
     if (p) undo(p, (uint32_t)size, 2);
     RET(1);
+}
+
+/* the copy from the last byte to the first: 0 = not plainly inside the RAM, or the source would be overwritten before it is read */
+static int copy_down(uint32_t dst, uint32_t src, uint32_t n)
+{
+    uint8_t *d = area(dst, n), *q = area(src, n);
+    if (!d || !q || (d < q && d + n > q)) return 0;
+    memmove(d, q, n);
+    return 1;
+}
+HLE_FN(mmx_sounds_copy)
+{
+    int32_t n = (int32_t)ARG(2);
+    if (n > 0 && !copy_down(ARG(0), ARG(1), (uint32_t)n)) { fn_00140840__guest(c); return; }
+    RET(ARG(0));
+}
+HLE_FN(mmx_sounds_head)
+{
+    int32_t n = (int32_t)ARG(1);
+    if (n > 0x8000) { RET(-1); return; }
+    if (n > 0 && !copy_down(0x757600u + (ARG(2) << 15), ARG(0), (uint32_t)n)) { fn_00140120__guest(c); return; }
+    RET(0);
 }

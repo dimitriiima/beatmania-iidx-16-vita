@@ -10,12 +10,12 @@ O que ele faz (cada etapa pronta e pulada na proxima vez; se algo parar, rode o 
   4. gera o que vem do disco: driver de som e lista de funcoes
   5. baixa o EMPRESS MEGAMIX e prepara o jogo com ele
   6. traduz o jogo para C
-  7. compila e gera o VPK
-  8. monta a pasta de dados do Vita
+  7. compila e gera o VPK, com todos os arquivos do jogo preparado dentro
+  8. com --vita, copia o VPK e a ISO para o Vita
 
 Opcoes:
   --pasta PASTA    onde trabalhar (padrao: C:/iidx16vita no Windows, ~/iidx16vita nos outros); uns 6 GB livres
-  --vita G:        copia os dados e a ISO para o Vita ligado no USB (so o que falta)
+  --vita G:        copia o VPK e a ISO para o Vita ligado no USB (so o que falta)
   --jobs N         compilacoes ao mesmo tempo (padrao: metade dos nucleos)
   --conferir       so a etapa 1
   --ate N          para depois da etapa N
@@ -399,8 +399,9 @@ def real_iso(P, path, disc, root):
 def megamix(root, done, disc, keep):
     files = runtime_files()
     key = hashlib.sha256(json.dumps({n: hashlib.sha256(d).hexdigest() for n, d in files.items()}, sort_keys=True).encode()).hexdigest()
-    elf = root / "work" / "megamix" / "image.elf"
-    if done.is_("megamix", key, elf, root / "megamix" / "vita" / "megamix" / "assets.txt"):
+    elf = root / "work" / "megamix" / "image.elf"             # the translation input; the Vita loads mv / image.elf
+    mv = root / "megamix" / "vita" / "megamix"
+    if done.is_("megamix", key, elf, mv / "assets.txt", mv / "image.elf"):
         say("  MEGAMIX: ja preparado")
         return elf
     P = load_prep()
@@ -423,6 +424,10 @@ def megamix(root, done, disc, keep):
         shutil.rmtree(out, ignore_errors=True)
     P.run_image(mm, base, out, wasm)
     P.make_outputs(root, builder, base, out, files, iso)
+    info = dict(l.split(None, 1) for l in (out / "image.txt").read_text().splitlines() if " " in l)
+    P.write_elf(mv / "image.elf", (out / "image.bin").read_bytes(), int(info["lo"], 16), int(info["entry"], 16), [])
+    for n in ("image.bin", "image.txt"):
+        (mv / n).unlink(missing_ok=True)
     done.set("megamix", key)
     if not keep:
         say("  apagando a base (4,3 GB): o que ela tinha ja foi usado")
@@ -504,6 +509,8 @@ def build(root, ps2, sdk, jobs):
     if vpk.is_file():
         os.replace(vpk, out / "iidx16vita_anterior.vpk")
     env.update(BDIR=posix(root / "build"), VPK_OUT=posix(out), VITA_VPK=vpk.name, VITA_SCE_SYS=posix(live_area(root)), VITA_TITLE="beatmania IIDX 16 MEGAMIX",
+               VITA_VPK_DATA="|".join("%s=%s" % (posix(root / a), b) for a, b in (
+                   ("megamix/vita/megamix", "megamix"), ("work/discmap.txt", "discmap.txt"), ("work/iso_meta.bin", "iso_meta.bin"))),
                VITA_TITLE_ID="PSRC00017", HOME=env.get("HOME") or posix(Path.home()))
     say("  compilando (da primeira vez, de 10 a 40 minutos) ...")
     t0 = time.time()
@@ -514,19 +521,7 @@ def build(root, ps2, sdk, jobs):
     return vpk
 
 
-# ------------------------------------------------------------------------------------------------ 8. the Vita's data
-def data_files(root, elf):
-    """(source, path under ux0:data/BM16/) of everything the port reads, the disc apart."""
-    yield root / "work" / "discmap.txt", "discmap.txt"
-    yield root / "work" / "iso_meta.bin", "iso_meta.bin"
-    mv = root / "megamix" / "vita" / "megamix"
-    yield from ((p, "megamix/" + p.relative_to(mv).as_posix()) for p in sorted(mv.rglob("*")) if p.is_file())
-    yield elf, "megamix/image.elf"
-
-
-KEEP = ("megamix/launcher.cfg", "megamix/port_options.cfg", "megamix/launcher.cfg.pending", "megamix/debug.cfg")   # the player's settings
-
-
+# ------------------------------------------------------------------------------------------------ 8. to the Vita
 def copy(p, q):
     n, done, said, t0 = p.stat().st_size, 0, 0, time.time()
     try:
@@ -542,42 +537,37 @@ def copy(p, q):
         die("a copia de %s parou: %s%s" % (p.name, e, "\n    Um cartao em FAT32 nao aceita arquivos de mais de 4 GB: formate em exFAT." if done >= (4 << 30) - (8 << 20) else ""))
 
 
-def vita_data(root, done, elf, drive):
-    files = list(data_files(root, elf))
-    total = sum(p.stat().st_size for p, _ in files)
-    (root / "vita_arquivos.txt").write_text("".join("%s\t%s\n" % (rel, posix(p)) for p, rel in files), encoding="utf-8")
+def to_vita(root, done, vpk, drive):
+    """The VPK (it has the prepared game inside) and the disc image: nothing else goes to the Vita."""
     if not drive:
-        say("  %d arquivos (%.0f MB) e a ISO (4,4 GB) para ux0:data/BM16/. Ligue o Vita no USB (VitaShell) e rode de novo com  --vita G:"
-            % (len(files), total / 1e6))
+        say("  para copiar o VPK e a ISO (4,4 GB): ligue o Vita no USB (VitaShell) e rode de novo com  --vita G:")
         return
     top = Path(drive + "/" if re.fullmatch(r"[A-Za-z]:", drive) else drive)
     if not (top / "data").is_dir() and not (top / "app").is_dir():
         die("%s nao parece o cartao do Vita (falta a pasta data)" % drive)
     dst, todo = top / "data" / "BM16", []
+    q = dst / vpk.name
+    if not q.is_file() or q.stat().st_size != vpk.stat().st_size or sha(q) != sha(vpk):
+        todo.append((vpk, q))
     if in_folder(root, dst / "disc"):
         say("  disco: o Vita ja tem os arquivos dele na pasta disc")
     elif any(p.suffix.lower() == ".iso" and p.stat().st_size == ISO_BYTES for p in (dst.iterdir() if dst.is_dir() else ())):
         say("  disco: a ISO ja esta no Vita")
     else:
-        files.append((the_iso(done), "EMPRESS.iso"))
-    for p, rel in files:
-        q = dst / rel
-        if q.is_file() and (rel in KEEP or (q.stat().st_size == p.stat().st_size and (p.stat().st_size > 64 << 20 or q.read_bytes() == p.read_bytes()))):
-            continue
-        todo.append((p, q))
+        todo.append((the_iso(done), dst / "EMPRESS.iso"))
     need = sum(p.stat().st_size - (q.stat().st_size if q.is_file() else 0) for p, q in todo)
-    if need > shutil.disk_usage(top).free - (50 << 20):
-        die("faltam %.1f GB livres no cartao do Vita" % ((need - shutil.disk_usage(top).free) / 1e9 + 0.05))
-    if not todo:
-        say("  o Vita ja tem tudo")
-        return
-    say("  copiando %d arquivos (%.1f GB) para %s ..." % (len(todo), sum(p.stat().st_size for p, _ in todo) / 1e9, posix(dst)))
+    if need > shutil.disk_usage(top).free - (100 << 20):                           # the VPK's contents too, when it is installed
+        die("faltam %.1f GB livres no cartao do Vita" % ((need + (100 << 20) - shutil.disk_usage(top).free) / 1e9 + 0.05))
+    if todo:
+        say("  copiando %s (%.1f GB) para %s ..." % (" e ".join(q.name for _, q in todo), sum(p.stat().st_size for p, _ in todo) / 1e9, posix(dst)))
     for p, q in todo:
         q.parent.mkdir(parents=True, exist_ok=True)
         tmp = q.with_name(q.name + ".parte")
         copy(p, tmp)
         os.replace(tmp, q)
-    say("  dados copiados")
+    say("  pronto: no VitaShell, instale ux0:data/BM16/%s (depois de instalado, pode apagar esse arquivo)" % vpk.name)
+    if (dst / "megamix" / "image.elf").is_file():
+        say("  a pasta ux0:data/BM16/megamix veio de uma versao antiga: dela, so os arquivos .cfg ainda sao usados")
 
 
 def main():
@@ -626,9 +616,10 @@ def main():
     step(7, "VPK")
     vpk = build(root, ps2, sdk, a.jobs)
     upto(7)
-    step(8, "dados do Vita")
-    vita_data(root, done, elf, a.vita)
-    say("\n=== PRONTO. Instale no Vita: %s" % posix(vpk))
+    step(8, "copia para o Vita")
+    to_vita(root, done, vpk, a.vita)
+    say("\n=== PRONTO: %s" % posix(vpk))
+    say("    No Vita: instale esse VPK e ponha a ISO em ux0:data/BM16/. So isso: a pasta de saves e criada pelo jogo.")
     say("    O Vita tambem precisa do libshacccg.suprx (procure por ShaRKBR33D) e do HENkaku/Enso.")
 
 

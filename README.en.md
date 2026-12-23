@@ -24,10 +24,11 @@ Tested on a real PS Vita, with MEGAMIX.
 | Animated menu backgrounds (VU1) | works |
 | MOD MENU, options that stay saved | works |
 | Quick Retry (FREE mode) | works |
-| Loading in the background | works; short hitches (under 0.1 s) remain when a screen changes |
-| Saving scores with MEGAMIX | works; in FREE mode also after each song (with the game's AUTOSAVE on) |
+| Loading in the background | works; screen changes hardly stop any more (isolated hitches under 0.1 s) |
+| Saving scores with MEGAMIX | works; in FREE mode also after each song (with the game's AUTOSAVE on; about 2 s with a slow screen) |
 | Shorter audio delay (MEGAMIX and the port) | works |
-| Songs from other discs (MEGAMIX) | works with chosen songs of PREMIUM BEST; the other discs are untested |
+| Songs from other discs (MEGAMIX) | works with chosen songs of PREMIUM BEST, but not through `instalar.py` yet; the other discs are untested |
+| VPK with the mod's files inside: the Vita needs only it and the ISO | works |
 | Building from scratch with this repository alone | being tested: `instalar.py` (see below) |
 
 ## Controls on the Vita
@@ -84,8 +85,11 @@ card's letter instead of `G:`):
 python3 instalar.py --vita G:
 ```
 
-The Vita reads the game straight from the ISO in `ux0:data/BM16/` (any name ending in `.iso`, not compressed). The
-extracted files in `ux0:data/BM16/disc/` work too, and `disc_iso=0` in `ps2rc.cfg` uses only them.
+This copies the only two things the Vita needs: the VPK (the files prepared from your ISO are inside it) and the ISO. Then
+install `ux0:data/BM16/iidx16vita.vpk` with VitaShell. The Vita reads the game straight from the ISO in `ux0:data/BM16/` (any
+name ending in `.iso`, not compressed); saves, settings and the session log are kept there too. The extracted files in
+`ux0:data/BM16/disc/` work too, and `disc_iso=0` in `ps2rc.cfg` uses only them; `vpk_data=0` takes the MEGAMIX files from the
+data folder instead of the VPK.
 
 Everything stays in `C:/iidx16vita` (change it with `--pasta`). **Do not publish anything from that folder**: it is made
 from your disc. For your own home screen pictures, put a `sce_sys` folder in it.
