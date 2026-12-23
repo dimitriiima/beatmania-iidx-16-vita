@@ -25,7 +25,7 @@ Tested on a real PS Vita, with MEGAMIX.
 | MOD MENU, options that stay saved | works |
 | Quick Retry (FREE mode) | works |
 | Loading in the background | works; screen changes hardly stop any more (isolated hitches under 0.1 s) |
-| Saving scores with MEGAMIX | works; in FREE mode also after each song (with the game's AUTOSAVE on; about 2 s with a slow screen) |
+| Saving scores with MEGAMIX | works; in FREE mode also after each song (with the game's AUTOSAVE on; under 2 s, with a smooth screen) |
 | Shorter audio delay (MEGAMIX and the port) | works |
 | Songs from other discs (MEGAMIX) | works with chosen songs of PREMIUM BEST, but not through `instalar.py` yet; the other discs are untested |
 | VPK with the mod's files inside: the Vita needs only it and the ISO | works |
@@ -51,6 +51,7 @@ song plays normally, but the record is not saved.
 | Line | Effect |
 |---|---|
 | `mmx_save_each_song=0` | save only when a mode is left, as in the original game |
+| `bm_fastsave=0` | use the original (slower) code to build and check the save |
 | `mmx_keep_options=0` | do not keep the options between modes and sessions |
 | `snd_sync=0` | does not hold the music to the frames (default: held, so it stays in time with the keys) |
 | `snd_delay_ms=25` | sound buffer during a song, 15 to 50 ms; raise it if the sound breaks up |

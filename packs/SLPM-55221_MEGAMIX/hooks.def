@@ -227,3 +227,13 @@ HOOK(0012fc30, mmx_tile)
 /* ==== MEGAMIX-SNDCOPY: the sound loader's byte copies in native code (src/mmx_sounds.c) ==== */
 HOOK(00140840, mmx_sounds_copy)
 HOOK(00140120, mmx_sounds_head)
+
+/* ==== MEGAMIX-FASTSAVE: the save's checksums and packing in native code (src/mmx_save.c) ==== */
+HOOK(007ec048, mmx_cp_crc)
+HOOK(007ec0b8, mmx_cp_crc_full)
+HOOK(007ee910, mmx_mp_crc)
+HOOK(007ee980, mmx_mp_crc_full)
+HOOK(00169040, mmx_game_crc)
+HOOK(007eea00, mmx_mp_pack)
+HOOK(007eee28, mmx_mp_unpack)
+HOOK(007f2118, mmx_guard_page)

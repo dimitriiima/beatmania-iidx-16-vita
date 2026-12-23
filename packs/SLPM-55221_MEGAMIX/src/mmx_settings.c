@@ -124,11 +124,13 @@ HLE_FN(mmx_save_auto)
 }
 
 /* save_write(), save_load(): one memory card request or one look at its answer per frame, about 130 frames for a
- * profile. The card is a folder here and answers at once: several steps per frame. They draw nothing. */
+ * profile. The card is a folder here and answers at once: several steps per frame, for at most about 5 ms of it. They draw nothing. */
 static void steps(R5900Ctx *c, void (*fn)(R5900Ctx *))
 {
     R5900Ctx in = *c;
-    for (int i = 0; i < 16; i++) {
+    double t0 = hle_host_seconds();
+    for (int i = 0; i < 64; i++) {
+        if (i && hle_host_seconds() - t0 > 0.005) return;                /* MEGAMIX-FASTSAVE */
         if (i) *c = in;
         fn(c);
         if ((uint32_t)c->r[2].d[0]) return;

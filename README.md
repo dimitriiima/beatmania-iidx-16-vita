@@ -24,7 +24,7 @@ Testado em um PS Vita real, com o MEGAMIX.
 | MOD MENU e opções que continuam salvas | funciona |
 | Quick Retry (modo FREE) | funciona |
 | Carregamento em segundo plano | funciona; as trocas de tela quase não param mais (engasgos isolados de menos de 0,1 s) |
-| Salvar pontuações com o MEGAMIX | funciona; no modo FREE, também depois de cada música (com o AUTOSAVE do jogo ligado; leva uns 2 s, com a tela lenta) |
+| Salvar pontuações com o MEGAMIX | funciona; no modo FREE, também depois de cada música (com o AUTOSAVE do jogo ligado; leva menos de 2 s, com a tela fluida) |
 | Áudio com atraso reduzido (MEGAMIX e port) | funciona |
 | Músicas de outros discos (MEGAMIX) | funciona com músicas escolhidas do PREMIUM BEST, mas ainda não pelo `instalar.py`; os outros discos não foram testados |
 | VPK com os arquivos do mod dentro: no Vita, só ele e a ISO | funciona |
@@ -50,6 +50,7 @@ com ele ligado, a música é jogada normalmente, mas o recorde não é salvo.
 | Linha | Efeito |
 |---|---|
 | `mmx_save_each_song=0` | salva só ao sair do modo, como no jogo original |
+| `bm_fastsave=0` | usa o código original (mais lento) para montar e conferir o salvamento |
 | `mmx_keep_options=0` | não guarda as opções entre os modos e sessões |
 | `snd_sync=0` | não prende a música aos quadros (padrão: presa, para não sair do ritmo das teclas) |
 | `snd_delay_ms=25` | reserva de som durante a música, de 15 a 50 ms; aumente se o som falhar |

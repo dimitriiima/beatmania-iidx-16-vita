@@ -485,6 +485,102 @@ index 784696f..542e1b9 100644
      LOG("boot init: scheduler (guest thread 1 at %08x)\n", entry);
      hle_sched_init(entry);
  }
+diff --git a/hle/core/hle_memcard.c b/hle/core/hle_memcard.c
+index 83a84eb..c49b281 100644
+--- a/hle/core/hle_memcard.c
++++ b/hle/core/hle_memcard.c
+@@ -400,12 +400,14 @@ static void mc_configure(void)
+ 
+ /* ------------------------------------------------------------------ command registration (libmc) */
+ /* returns 1 when the command may run; else sets v0 to the libmc refusal (pending command number) */
+-static int mc_begin(R5900Ctx *c)
++static void wb_flush(void);                                  /* MEGAMIX-MCBUF */
++static int mc_begin_keep(R5900Ctx *c)
+ {
+     mc_configure();
+     if (mc_cmd) { RET(mc_cmd); return 0; }
+     return 1;
+ }
++static int mc_begin(R5900Ctx *c) { wb_flush(); return mc_begin_keep(c); }
+ 
+ static void mc_end(R5900Ctx *c, int cmd, int result, uint64_t cost)
+ {
+@@ -422,6 +424,31 @@ static void close_handles_of(int node)
+     for (int i = 0; i < MC_MAX_FD; i++) if (fh[i].used && fh[i].node == node) fh[i].used = 0;
+ }
+ 
++/* MEGAMIX-MCBUF: a save arrives in some 60 small writes, one after the other: they are kept here and go to the storage
++   together, before anything else is done with the card (the file only takes its place when it is closed, as before) */
++static uint8_t wb_buf[128u << 10];
++static char wb_path[400];
++static uint32_t wb_off, wb_n;
++static int wb_err;
++static void wb_flush(void)
++{
++    if (!wb_n) return;
++    uint32_t n = wb_n;
++    wb_n = 0;
++    int64_t w = hle_plat_mc_write(wb_path, wb_off, wb_buf, n, 0);
++    if (w != (int64_t)n) { wb_err = 1; LOG("memcard: write error on %s (%lld of %u)\n", wb_path, (long long)w, n); }
++}
++static int64_t wb_write(const char *path, uint32_t off, const void *p, uint32_t n)
++{
++    if (wb_n && (strcmp(path, wb_path) || off != wb_off + wb_n || wb_n + n > sizeof wb_buf)) wb_flush();
++    if (wb_err) return -1;
++    if (n > 4096) { wb_flush(); return wb_err ? -1 : hle_plat_mc_write(path, off, p, n, 0); }        /* large: straight away */
++    if (!wb_n) { snprintf(wb_path, sizeof wb_path, "%s", path); wb_off = off; }
++    memcpy(wb_buf + wb_n, p, n);
++    wb_n += n;
++    return n;
++}
++
+ /* ------------------------------------------------------------------ staged writes */
+ /* copies a whole file through the platform layer (one cached fd: open/close per chunk - rare paths) */
+ static int copy_file(const char *from, const char *to, uint32_t size)
+@@ -439,6 +466,8 @@ static int copy_file(const char *from, const char *to, uint32_t size)
+ 
+ static int stage_begin(int node, int copy)
+ {
++    wb_flush();
++    wb_err = 0;
+     char tmp[400], orig[400];
+     host_path(node, MC_TMP_SUFFIX, tmp, sizeof tmp);
+     hle_plat_mc_release();
+@@ -451,6 +480,16 @@ static int stage_begin(int node, int copy)
+ static int stage_commit(int node)
+ {
+     char tmp[400], fin[400], orig[400];
++    wb_flush();
++    if (wb_err) {                                              /* not whole: the old file stays, with its size */
++        host_path(node, NULL, orig, sizeof orig);
++        hle_plat_mc_release();
++        wb_err = 0;
++        nodes[node].size = 0;
++        for (int64_t g; hle_plat_mc_exists(orig) && (g = hle_plat_mc_read(orig, nodes[node].size, wb_buf, sizeof wb_buf)) > 0;) nodes[node].size += (uint32_t)g;
++        hle_plat_mc_release();
++        return -1;
++    }
+     host_path(node, MC_TMP_SUFFIX, tmp, sizeof tmp);
+     host_path(node, MC_NEW_SUFFIX, fin, sizeof fin);
+     host_path(node, NULL, orig, sizeof orig);
+@@ -734,7 +773,7 @@ HLE_SCE(sceMcRead)                                                 /* sceMcRead(
+ 
+ HLE_SCE(sceMcWrite)                                                 /* sceMcWrite(fd, buf, size) */
+ {
+-    if (!mc_begin(c)) return;
++    if (!mc_begin_keep(c)) return;
+     int fd = SARG(0);
+     uint32_t buf = ARG(1);
+     int size = SARG(2);
+@@ -751,7 +790,7 @@ HLE_SCE(sceMcWrite)                                                 /* sceMcWrit
+     else {
+         char hp[400];
+         host_path(h->node, MC_TMP_SUFFIX, hp, sizeof hp);
+-        int64_t w = hle_plat_mc_write(hp, h->pos, gptr(buf, (uint32_t)size), (uint32_t)size, 0);
++        int64_t w = wb_write(hp, h->pos, gptr(buf, (uint32_t)size), (uint32_t)size);
+         if (w != size) { LOG("memcard: write error on %s (%lld)\n", ps2_path(h->node), (long long)w); r = MC_FULL; }
+         else { r = size; h->pos = end; n->size = newsize; h->bytes += (uint64_t)size; }
+     }
 diff --git a/hle/core/hle_mmio.c b/hle/core/hle_mmio.c
 index f94d848..38e9ad6 100644
 --- a/hle/core/hle_mmio.c
