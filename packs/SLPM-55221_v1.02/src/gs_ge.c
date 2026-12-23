@@ -119,6 +119,7 @@ static uint64_t s_tris, s_tri_skipped, s_atest, s_sprites, s_frames, s_upload_px
     s_unk_blend, s_skipped;
 static uint64_t t_upload, t_conv, t_sync, t_mat, t_wpx, s_retire;
 static uint64_t s_gl_uploads, s_draws;   /* GSGE-VITA */
+static uint32_t t_gltex, n_gltex, t_gldraw, m_gldraw;   /* MEGAMIX-TEXCOPY: in this frame */
 static unsigned last_blend_said;
 
 /* screen mapping: 640 x 480 -> 362.7 x 272, centred (4:3) */
@@ -306,13 +307,18 @@ static void frame_present(void)
     { uint32_t tg0 = sceKernelGetSystemTimeLow(); vglSwapBuffers(GL_FALSE); gl_slow(tg0, "swap", 0);
       /* MEGAMIX-HEAVYFRAME: what a slow frame was made of, for the log (at most one line every 10 frames) */
       static uint32_t last; static uint64_t p_spr, p_tri, p_dr, p_up, p_said; static unsigned said;
+      static uint64_t p_conv, p_mat, p_wpx, p_px;              /* MEGAMIX-TEXCOPY */
       uint32_t now = sceKernelGetSystemTimeLow(), fr = now - last, up = (uint32_t)(t_upload - p_up), sw = now - tg0;
       if (s_frames > 300 && fr > 21000 && fr < 1000000 && s_frames >= p_said + 10 && said < 150) {
           said++; p_said = s_frames;
           LOG("gsge: slow frame %llu: %u.%u ms (GIF + drawing %u.%u, swap %u.%u); sprites %u, triangles %u, draw calls %u\n",
               (unsigned long long)s_frames, (unsigned)(fr / 1000), (unsigned)(fr / 100 % 10), (unsigned)(up / 1000), (unsigned)(up / 100 % 10),
               (unsigned)(sw / 1000), (unsigned)(sw / 100 % 10), (unsigned)(s_sprites - p_spr), (unsigned)(s_tris - p_tri), (unsigned)(s_draws - p_dr));
+          LOG("gsge:   of it: %u KB from the game; conversions %.1f ms, textures to the GPU %.1f (%u binds), draw calls %.1f (the longest %.1f), "
+              "GS memory %.1f + %.1f\n", (unsigned)((s_upload_px - p_px) >> 8), (double)(t_conv - p_conv) / 1e3, t_gltex / 1e3, (unsigned)n_gltex,
+              t_gldraw / 1e3, m_gldraw / 1e3, (double)(t_wpx - p_wpx) / 1e3, (double)(t_mat - p_mat) / 1e3);
       }
+      p_conv = t_conv; p_mat = t_mat; p_wpx = t_wpx; p_px = s_upload_px; t_gltex = n_gltex = t_gldraw = m_gldraw = 0;
 #ifdef HLE_MEGAMIX
       if (s_frames > 300) mmx_heavy_frame(fr, (uint32_t)(s_sprites - p_spr), up);
 #endif
@@ -1146,6 +1152,8 @@ static void gl_slow(uint32_t t0, const char *what, uint32_t n)
 {
     uint32_t us = sceKernelGetSystemTimeLow() - t0;
     static unsigned said;
+    if (*what == 't') { t_gltex += us; n_gltex++; }            /* MEGAMIX-TEXCOPY: for the "slow frame" line */
+    else if (*what == 'g') { t_gldraw += us; if (us > m_gldraw) m_gldraw = us; }
     if (us < 15000 || said >= 60) return;
     said++;
     LOG("gsge: slow: frame %llu: %s took %u.%u ms (%u; texture %d, alpha test %x, blend %x, %u KB of images)\n",
@@ -1287,6 +1295,21 @@ static void tex_off(void)
     if (st_texon != 0) { vb_flush(); glDisable(GL_TEXTURE_2D); st_texon = 0; }
 }
 
+/* MEGAMIX-TEXCOPY: vitaGL has no plain copy for GL_RED -> GL_COLOR_INDEX8_EXT: it goes pixel by pixel through two
+   function pointers (5 ms for a 640x512 picture, and a new screen brings 5 or 6 of them in one frame). So the texture is
+   made empty and the picture copied into its memory (the same layout: w is a multiple of 64). cfg gsge_texcopy=0: off */
+static int texcopy = -1;
+static int tex_copy_p8(const Tex *t)
+{
+    if (texcopy < 0) { const char *v = hle_cfg_get("gsge_texcopy"); texcopy = !(v && *v == '0'); }
+    if (!texcopy || (t->w & 7)) return 0;
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_COLOR_INDEX8_EXT, (GLsizei)t->w, (GLsizei)t->h, 0, GL_RED, GL_UNSIGNED_BYTE, NULL);
+    SceGxmTexture *gt = vglGetGxmTexture(GL_TEXTURE_2D);
+    void *p = gt && sceGxmTextureGetWidth(gt) == t->w ? sceGxmTextureGetData(gt) : NULL;
+    if (!p) { texcopy = 0; LOG("gsge: no direct access to a texture's memory\n"); return 0; }
+    memcpy(p, t->buf, t->w * t->h);
+    return 1;
+}
 /* the GL copy of a converted T8 texture (uploaded again when its content changed) + its palette */
 static void bind_texture(Tex *t, const uint32_t *clut)
 {
@@ -1306,7 +1329,7 @@ static void bind_texture(Tex *t, const uint32_t *clut)
         if (!rgba_tmp) rgba_tmp = (uint32_t *)memalign(64, 1024u * 1024u * 4u);
         if (clut && rgba_tmp && n <= 1024u * 1024u) for (uint32_t i = 0; i < n; i++) rgba_tmp[i] = clut[t->buf[i]];
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)t->w, (GLsizei)t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba_tmp);
-    } else if (need_upload) {
+    } else if (need_upload && !tex_copy_p8(t)) {               /* MEGAMIX-TEXCOPY */
         /* vitaGL reads 8-bit input as GL_RED (GL_COLOR_INDEX is refused: GL_INVALID_VALUE, no texture) */
         glTexImage2D(GL_TEXTURE_2D, 0, GL_COLOR_INDEX8_EXT, (GLsizei)t->w, (GLsizei)t->h, 0, GL_RED,
                      GL_UNSIGNED_BYTE, t->buf);

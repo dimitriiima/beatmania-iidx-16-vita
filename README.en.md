@@ -29,7 +29,7 @@ Tested on a real PS Vita, with MEGAMIX.
 | Shorter audio delay (MEGAMIX and the port) | works |
 | Songs from other discs (MEGAMIX) | works with chosen songs of PREMIUM BEST, but not through `instalar.py` yet; the other discs are untested |
 | VPK with the mod's files inside: the Vita needs only it and the ISO | works |
-| Building from scratch with this repository alone | being tested: `instalar.py` (see below) |
+| Building from scratch with this repository alone | works: `instalar.py` (see below) |
 
 ## Controls on the Vita
 
@@ -58,8 +58,9 @@ song plays normally, but the record is not saved.
 
 ## Building
 
-`instalar.py` does everything, from your disc to the VPK (its messages are in Portuguese). **It is still being tested**: a
-full installation on a clean PC has not been done yet.
+`instalar.py` does everything, from your disc to the VPK (its messages are in Portuguese). It has been
+tested from start to finish with the files of this repository alone, on a Windows PC that already had MSYS2 and the VitaSDK;
+not yet on a freshly installed one.
 
 **You need:**
 - the ISO of **your own** disc 1 of *beatmania IIDX 16 EMPRESS + PREMIUM BEST* (SLPM-55221, version 1.02);
