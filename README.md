@@ -50,6 +50,7 @@ com ele ligado, a música é jogada normalmente, mas o recorde não é salvo.
 |---|---|
 | `mmx_save_each_song=0` | salva só ao sair do modo, como no jogo original |
 | `mmx_keep_options=0` | não guarda as opções entre os modos e sessões |
+| `snd_sync=0` | não prende a música aos quadros (padrão: presa, para não sair do ritmo das teclas) |
 | `snd_delay_ms=25` | reserva de som durante a música, de 15 a 50 ms; aumente se o som falhar |
 
 ## Como compilar

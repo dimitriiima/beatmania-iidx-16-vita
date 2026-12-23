@@ -39,7 +39,7 @@ boot_arg0 = 'cdrom0:\SLPM_552.21;1'
                                            # (--mainloop-limit, the PSP's result=main_loop)
 # selftest_at = ""                         # a TRACE label: the host --selftest runs at its entry (pack's
                                            # hle_selftest_run)
-wait_loops = [0x0013e5b0, 0x0014c908, 0x0014cd18, 0x00132094, 0x00132118, 0x00133870, 0x00132724]   # PERF-1 (aplicar_perf1.py): pure wait loops of threads 4 and 2 - virtual time jumps to the next event + MEGAMIX-WAIT: the movie threads
+wait_loops = [0x0013e5b0, 0x0014c908, 0x0014cd18, 0x00132094, 0x00132118, 0x00133870, 0x00132724, 0x001321e4, 0x00132228]   # PERF-1 (aplicar_perf1.py): pure wait loops of threads 4 and 2 - virtual time jumps to the next event + MEGAMIX-WAIT: the movie threads
 cfg = "ps2rc.cfg"                          # the PSP run options file next to the EBOOT
 # cfg_legacy = "old.cfg"                  # an older name of it: read only when cfg is not there (folders made by
                                            # an earlier version); a converter update moves its values into cfg

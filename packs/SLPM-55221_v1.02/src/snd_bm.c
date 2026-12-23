@@ -344,6 +344,7 @@ static uint64_t g_last_real;
    added for the rest of the session. */
 static volatile uint32_t g_target = OUT_TARGET;
 static uint32_t g_song_target = 1200u;
+static int g_sync = 1;                             /* MEGAMIX-SONGSYNC (cfg snd_sync) */
 static int16_t g_ring[RING_FRAMES * 2];
 static volatile uint32_t g_wr, g_rd;              /* frame counters (single producer / single consumer) */
 static uint64_t g_underruns, g_overruns, g_cuts;
@@ -589,6 +590,7 @@ void sndbm_init(void)
     if ((v = hle_cfg_get("snd_diag")) && *v) g_diag_s = (uint32_t)atoi(v);
     if ((v = hle_cfg_get("snd_dump")) && *v) g_dump_max = (uint32_t)atoi(v);
     if ((v = hle_cfg_get("snd_clock")) && *v) g_clock_real = atoi(v) != 0;
+    if ((v = hle_cfg_get("snd_sync")) && *v) g_sync = atoi(v) != 0;
     if ((v = hle_cfg_get("snd_delay_ms")) && *v) {
         int ms = atoi(v);
         g_song_target = 48u * (uint32_t)(ms < 15 ? 15 : ms > 50 ? 50 : ms);
@@ -748,6 +750,68 @@ static void log_cmds(uint32_t sid, uint32_t fno, const uint8_t *s, uint32_t ssiz
     SLOG("snd: cmd %s (t=%.2f s, game %.2f s)\n", b, (double)g_us_done / 1e6, (double)hle_vtime / SND_EE_HZ);
 }
 
+/* MEGAMIX-SONGSYNC: in a song the game starts the music as one long stream and plays every other sound (keys, voices)
+ * at its frame: nothing in the game takes back a difference in speed between the two. On the PS2 both follow real time,
+ * 59.94 frames a second. Here the driver's clock lost a little time (0.15 %: after two minutes the music was 0.17 s
+ * late), and every pause of the game put the music ahead for the rest of the song. So, from the first sound of the
+ * stream to the end of the song, the driver's clock is held to the frames shown:
+ *  - when the game stops for a moment the music waits for it;
+ *  - what is still off is taken back slowly (0.5 % at most, not audible);
+ *  - more than 80 ms off (many slow frames in a row): at once.
+ * cfg snd_sync=0: as before. */
+extern uint64_t hle_frame;
+static int g_playing;
+static uint64_t g_play_frame;
+static struct { int on, n; uint64_t frame; double base, avg, worst, part; int64_t hold; uint32_t waits, jumps; } sy;
+static int stream_plays(void)                      /* the place in the music stream is not 0 */
+{
+    uint32_t w[2] = {0, 0};
+    const void *p = st.last_status_ee && st.last_status_size >= 8 ? ee_ptr(st.last_status_ee, 8) : 0;
+    if (p) memcpy(w, p, 8);
+    return (w[0] | w[1]) != 0;
+}
+static uint64_t song_us(uint64_t us, uint64_t dv)  /* us: real time since the last call, dv: the game's own time */
+{
+    if (!g_playing || !g_sync) { sy.on = 0; return us; }
+    if (!sy.on) {
+        if (!stream_plays()) return us;
+        memset(&sy, 0, sizeof sy);
+        sy.on = 1;
+        SLOG("snd: the music starts %u frames after the song\n", (unsigned)(hle_frame - g_play_frame));
+    }
+    if (us > 40000 && us > dv + 30000) { us = dv; sy.waits++; }
+    if (sy.hold > 0) {
+        uint64_t k = (int64_t)us < sy.hold ? us : (uint64_t)sy.hold;
+        sy.hold -= (int64_t)k;
+        return us - k;
+    }
+    if (hle_frame != sy.frame) {                   /* once a frame, at the same place of it */
+        sy.frame = hle_frame;
+        double err = (double)hle_vtime * (1.001 * 1e6 / (double)SND_EE_HZ) - (double)(g_us_done + us);
+        if (sy.n < 64) { sy.base += err / 64; sy.n++; return us; }   /* how the two stand when the music starts */
+        double d = err - sy.base - sy.avg;
+        sy.avg += d > 30000 || d < -30000 ? d / 4 : d / 32;      /* many slow frames: seen at once */
+        double a = sy.avg < 0 ? -sy.avg : sy.avg;
+        if (a > sy.worst) sy.worst = a;
+    }
+    if (sy.n < 64) return us;
+    if (sy.avg < -80000) { sy.hold = (int64_t)-sy.avg; sy.avg = 0; sy.jumps++; return us; }
+    if (sy.avg > 80000) {                          /* the missing part is made and not played */
+        uint64_t k = (uint64_t)sy.avg;
+        g_late += (uint32_t)(k * 48u / 1000u);
+        sy.avg = 0;
+        sy.jumps++;
+        return us + k;
+    }
+    double rate = sy.avg / 4e6;
+    if (rate > 0.005) rate = 0.005;
+    if (rate < -0.005) rate = -0.005;
+    double x = (double)us * (1 + rate) + sy.part;
+    us = (uint64_t)x;
+    sy.part = x - (double)us;
+    return us;
+}
+
 /* SND-CLOCK: the IOP runs on the real clock, like on the PS2 (its own processor: when the EE is slow, the music does
    not slow down; when the EE catches up, it does not speed up). It stands still while the guest does (movie).
    cfg snd_clock=0: follow the game's virtual time (as before). */
@@ -768,7 +832,12 @@ static void song_delay(void)                       /* MEGAMIX-SNDLAT */
             SLOG("snd: song over: delay kept at %u ms, lowest reserve %u ms, sound ran dry %u times\n",
                  (unsigned)(g_song_target / 48u), (unsigned)(low / 48u), (unsigned)(g_underruns - start));
         had = 0;
+        if (!song && sy.on)
+            SLOG("snd: music held to the frames: %.1f ms off at most, %u pauses of the game waited for, %u jumps (cfg snd_sync=%d)\n",
+                 sy.worst / 1000, (unsigned)sy.waits, (unsigned)sy.jumps, g_sync);
     }
+    if (!g_playing && song && phase >= 5) g_play_frame = hle_frame;
+    g_playing = song && phase >= 5;
     if (phase != 5) return;
     if (!had) { had = 1; u0 = start = g_underruns; low = ~0u; }
     uint32_t have = g_wr - g_rd;
@@ -789,12 +858,16 @@ void sndbm_sync(void)
     song_delay();
     uint64_t now = real_us();
     if (!g_vt_init) { g_vt_init = 1; g_last_vtime = hle_vtime; g_last_real = now; return; }
-    if (hle_vtime <= g_last_vtime) { g_last_real = now; return; }   /* the guest stands still: the IOP too */
+    if (hle_vtime <= g_last_vtime) {               /* the guest stands still: the IOP too (a short time is not lost) */
+        if (now - g_last_real > 100000) g_last_real = now;
+        return;
+    }
     uint64_t us;
     if (g_clock_real) {
         us = now - g_last_real;
         if (us < 1000) return;
         g_last_real = now;
+        us = song_us(us, (hle_vtime - g_last_vtime) * 1000000ull / SND_EE_HZ);
     } else {
         us = (hle_vtime - g_last_vtime) * 1000000ull / SND_EE_HZ;
         if (us < 1000) return;                     /* below a step: wait */

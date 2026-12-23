@@ -51,6 +51,7 @@ song plays normally, but the record is not saved.
 |---|---|
 | `mmx_save_each_song=0` | save only when a mode is left, as in the original game |
 | `mmx_keep_options=0` | do not keep the options between modes and sessions |
+| `snd_sync=0` | does not hold the music to the frames (default: held, so it stays in time with the keys) |
 | `snd_delay_ms=25` | sound buffer during a song, 15 to 50 ms; raise it if the sound breaks up |
 
 ## Building
