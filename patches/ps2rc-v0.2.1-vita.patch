@@ -1055,6 +1055,192 @@ index 0000000..2ee9911
 +        blx     r4
 +1:      b       1b
 +        .size   hle_ctx_trampoline, . - hle_ctx_trampoline
+diff --git a/hle/vita/hle_disciso.h b/hle/vita/hle_disciso.h
+new file mode 100644
+index 0000000..3297df5
+--- /dev/null
++++ b/hle/vita/hle_disciso.h
+@@ -0,0 +1,180 @@
++/* hle_disciso.h - MEGAMIX-DISCISO: the original disc files read from the disc image itself. Included by hle_vita.c (and by
++ * the PC test).
++ *
++ *  - an uncompressed *.iso in the data folder that holds every file of discmap.txt, at the same sector and with the same
++ *    size, serves <data>/disc/<file>; every other file (songs added from other discs too) comes from the folder as before;
++ *  - no such image, or ps2rc.cfg disc_iso = 0: the folder only. disc_iso = <name>: that image only;
++ *  - df_*: open files as (file of the card, place in it). An image is opened once per user at a time and kept open.
++ *
++ * All offsets are 64 bit: the last file of the disc ends after 4 GB. */
++#define DF_MAX 48
++#define DI_MAXFILE 64
++static struct { int state, img; SceUID fd; uint64_t base; } df[DF_MAX];   /* state: 0 free, 1 in use, 2 an image kept open */
++static struct { char rel[96]; uint64_t base; int64_t size; } di_file[DI_MAXFILE];
++static int di_n;                                               /* > 0: the image is in use. Fixed before the threads start */
++static char di_path[340], di_root[300];                        /* the image; "<data>/disc/" */
++static uint64_t df_bytes, df_us;                               /* what the card did, for the log */
++static uint32_t df_reads, df_opens, df_open_us, df_worst_us;
++
++static int di_find(const char *path)
++{
++    size_t l = strlen(di_root);
++    if (!di_n || strncmp(path, di_root, l)) return -1;
++    for (int i = 0; i < di_n; i++) if (!strcmp(di_file[i].rel, path + l)) return i;
++    return -1;
++}
++static int df_take(int from)
++{
++    for (int i = 0; i < DF_MAX; i++) { int w = from; if (__atomic_compare_exchange_n(&df[i].state, &w, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return i; }
++    return -1;
++}
++static int df_open(const char *path)                           /* >= 0, or -1 */
++{
++    int e = di_find(path), i = e >= 0 ? df_take(2) : -1;
++    if (i < 0) {
++        i = df_take(0);
++        if (i < 0) {
++            if ((i = df_take(2)) < 0) return -1;
++            sceIoClose(df[i].fd);
++        }
++        SceInt64 t = now_us();
++        df[i].fd = sceIoOpen(e >= 0 ? di_path : path, SCE_O_RDONLY, 0);
++        __atomic_fetch_add(&df_open_us, (uint32_t)(now_us() - t), __ATOMIC_RELAXED);
++        __atomic_fetch_add(&df_opens, 1, __ATOMIC_RELAXED);
++        if (df[i].fd < 0) { __atomic_store_n(&df[i].state, 0, __ATOMIC_RELEASE); return -1; }
++    }
++    df[i].img = e >= 0;
++    df[i].base = e >= 0 ? di_file[e].base : 0;
++    return i;
++}
++static void df_close(int i)
++{
++    if (!df[i].img) sceIoClose(df[i].fd);
++    __atomic_store_n(&df[i].state, df[i].img ? 2 : 0, __ATOMIC_RELEASE);
++}
++static int df_pread(int i, void *d, uint32_t n, uint64_t off)
++{
++    SceInt64 t = now_us();
++    int r = sceIoPread(df[i].fd, d, n, (SceOff)(df[i].base + off));
++    uint32_t us = (uint32_t)(now_us() - t);
++    if (r > 0) __atomic_fetch_add(&df_bytes, (uint64_t)r, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&df_us, (uint64_t)us, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&df_reads, 1, __ATOMIC_RELAXED);
++    if (us > df_worst_us) df_worst_us = us;
++    return r;
++}
++static int64_t df_size(const char *path)                       /* -1: no such file */
++{
++    int e = di_find(path);
++    SceIoStat st;
++    if (e >= 0) return di_file[e].size;
++    return sceIoGetstat(path, &st) < 0 || SCE_S_ISDIR(st.st_mode) ? -1 : (int64_t)st.st_size;
++}
++static void df_report(int now)                                 /* the game's thread: a line every 64 MB */
++{
++    static uint64_t said;
++    uint64_t b = __atomic_load_n(&df_bytes, __ATOMIC_RELAXED), us = __atomic_load_n(&df_us, __ATOMIC_RELAXED);
++    if (!now && b < said + (64u << 20)) return;
++    said = b;
++    LOG("vita: card (%s): %u reads, %llu KB, %.1f MB/s, slowest %.1f ms; %u opens, %.1f ms\n", di_n ? "disc image" : "disc folder", df_reads,
++        (unsigned long long)(b >> 10), us ? (double)b / (double)us : 0.0, df_worst_us / 1000.0, df_opens, df_open_us / 1000.0);
++}
++
++/* ------------------------------------------------------------------ the image's directories (ISO 9660) */
++static uint32_t di_le32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
++static int di_same(const uint8_t *a, uint32_t n, const char *b, uint32_t bn)   /* "NAME.EXT;1" and "name.ext" */
++{
++    for (uint32_t i = 0; i < n; i++) if (a[i] == ';') n = i;
++    while (n && a[n - 1] == '.') n--;
++    while (bn && b[bn - 1] == '.') bn--;
++    if (n != bn) return 0;
++    for (uint32_t i = 0; i < n; i++) if (toupper(a[i]) != toupper((unsigned char)b[i])) return 0;
++    return 1;
++}
++/* path in the image from the root directory: its sector and size, 0 = not there */
++static int di_lookup(SceUID fd, uint32_t lsn, uint32_t len, const char *path, uint8_t *buf, uint32_t *flsn, uint32_t *fsize)
++{
++    for (;;) {
++        const char *sl = strchr(path, '/');
++        uint32_t pn = sl ? (uint32_t)(sl - path) : (uint32_t)strlen(path);
++        int found = 0;
++        if (len > 1u << 20) return 0;
++        for (uint32_t s = 0; s < (len + 2047) / 2048 && !found; s++) {
++            if (sceIoPread(fd, buf, 2048, (SceOff)(lsn + (uint64_t)s) * 2048) != 2048) return 0;
++            for (uint32_t p = 0; p + 34 <= 2048 && buf[p] >= 34 && p + buf[p] <= 2048; p += buf[p]) {
++                const uint8_t *r = buf + p;
++                if (33u + r[32] > r[0] || !!(r[25] & 2) != !!sl || !di_same(r + 33, r[32], path, pn)) continue;
++                lsn = di_le32(r + 2);
++                len = di_le32(r + 10);
++                found = 1;
++                break;
++            }
++        }
++        if (!found) return 0;
++        if (!sl) { *flsn = lsn; *fsize = len; return 1; }
++        path = sl + 1;
++    }
++}
++/* the image holds all the files of the map? then di_* serves them */
++static int di_try(const char *iso, const char *map)
++{
++    static uint8_t buf[2048];
++    SceIoStat st;
++    const char *why = "it cannot be read";
++    int n = 0;
++    SceUID fd = sceIoOpen(iso, SCE_O_RDONLY, 0);
++    if (fd >= 0 && sceIoGetstat(iso, &st) >= 0 && sceIoPread(fd, buf, 2048, (SceOff)16 * 2048) == 2048) {
++        if (buf[0] != 1 || memcmp(buf + 1, "CD001", 5)) why = "it is not a plain disc image (compressed?)";
++        else {
++            uint32_t rl = di_le32(buf + 158), rn = di_le32(buf + 166);
++            why = NULL;
++            for (const char *p = map; *p && !why;) {
++                char name[96], rel[96];
++                uint32_t lsn, size, l, z;
++                if (sscanf(p, "%u %u %95s %95s", &lsn, &size, name, rel) == 4) {
++                    if (n == DI_MAXFILE || !di_lookup(fd, rl, rn, name, buf, &l, &z) || l != lsn || z != size) why = "it is another disc";
++                    else if ((uint64_t)lsn * 2048 + size > (uint64_t)st.st_size) why = "it is not complete (copy it again)";
++                    else {
++                        snprintf(di_file[n].rel, sizeof di_file[n].rel, "%s", rel);
++                        di_file[n].base = (uint64_t)lsn * 2048;
++                        di_file[n++].size = size;
++                    }
++                }
++                p = strchr(p, '\n');
++                if (!p) break;
++                p++;
++            }
++            if (!why && !n) why = "the disc map is empty";
++        }
++    }
++    if (fd >= 0) sceIoClose(fd);
++    if (why) { LOG("vita: %s not used: %s\n", iso, why); return 0; }
++    snprintf(di_path, sizeof di_path, "%s", iso);
++    di_n = n;
++    LOG("vita: the disc's %d files are read from %s (%llu MB) (cfg disc_iso)\n", n, iso, (unsigned long long)(st.st_size >> 20));
++    return 1;
++}
++static void di_init(const char *data, const char *mapfile)     /* before any file of the disc is opened */
++{
++    const char *v = hle_cfg_get("disc_iso");
++    static char map[16384], p[340];
++    snprintf(di_root, sizeof di_root, "%sdisc/", data);
++    if (v && !strcmp(v, "0")) { LOG("vita: the disc's files are read from %s (cfg disc_iso = 0)\n", di_root); return; }
++    FILE *f = fopen(mapfile, "rb");
++    size_t n = f ? fread(map, 1, sizeof map - 1, f) : 0;
++    if (f) fclose(f);
++    map[n] = 0;
++    if (n && v && *v && strcmp(v, "1")) { snprintf(p, sizeof p, "%s%s", data, v); di_try(p, map); }
++    else if (n) {
++        SceUID d = sceIoDopen(data);
++        static SceIoDirent e;
++        for (memset(&e, 0, sizeof e); d >= 0 && !di_n && sceIoDread(d, &e) > 0; memset(&e, 0, sizeof e)) {
++            size_t l = strlen(e.d_name);
++            if (l < 5 || e.d_name[0] == '.' || strcasecmp(e.d_name + l - 4, ".iso") || SCE_S_ISDIR(e.d_stat.st_mode)) continue;
++            snprintf(p, sizeof p, "%s%s", data, e.d_name);
++            di_try(p, map);
++        }
++        if (d >= 0) sceIoDclose(d);
++    }
++    if (!di_n) LOG("vita: no disc image: the disc's files are read from %s\n", di_root);
++}
 diff --git a/hle/vita/hle_pad_vita.c b/hle/vita/hle_pad_vita.c
 new file mode 100644
 index 0000000..aa71643
@@ -1453,10 +1639,10 @@ index 0000000..e9fe9c1
 +}
 diff --git a/hle/vita/hle_vita.c b/hle/vita/hle_vita.c
 new file mode 100644
-index 0000000..b7369c3
+index 0000000..46ca751
 --- /dev/null
 +++ b/hle/vita/hle_vita.c
-@@ -0,0 +1,764 @@
+@@ -0,0 +1,771 @@
 +/* hle_vita.c - PS Vita platform layer of the HLE runtime (vitasdk, native ARM VPK) + the entry point.
 + *
 + * Follows hle_plat.h like the host (hle/host/hle_host.c) and PSP (hle/psp/hle_psp.c) layers:
@@ -1476,8 +1662,11 @@ index 0000000..b7369c3
 +#include <psp2/kernel/sysmem.h>
 +#include <psp2/io/fcntl.h>
 +#include <psp2/io/stat.h>
++#include <psp2/io/dirent.h>
 +#include <psp2/power.h>
 +#include <malloc.h>
++#include <ctype.h>
++#include <strings.h>
 +#include <stdarg.h>
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -1627,6 +1816,7 @@ index 0000000..b7369c3
 +}
 +
 +/* ------------------------------------------------------------------ files: virtual handles, a few open at a time */
++#include "hle_disciso.h"                                       /* MEGAMIX-DISCISO: the disc image or the disc folder */
 +#define MAX_VFILES 1024
 +#define MAX_OPEN 24
 +static struct { char *path; SceUID fd; int64_t size; uint32_t used; } vf[MAX_VFILES];
@@ -1639,13 +1829,13 @@ index 0000000..b7369c3
 +    int best = -1;
 +    for (int i = 0; i < nvf; i++)
 +        if (vf[i].fd >= 0 && (best < 0 || vf[i].used < vf[best].used)) best = i;
-+    if (best >= 0) { sceIoClose(vf[best].fd); vf[best].fd = -1; nopen--; }
++    if (best >= 0) { df_close(vf[best].fd); vf[best].fd = -1; nopen--; }
 +}
 +static int vf_ensure(int h)
 +{
 +    if (vf[h].fd >= 0) { vf[h].used = ++vf_tick; return 1; }
 +    if (nopen >= MAX_OPEN) vf_close_lru();
-+    SceUID fd = sceIoOpen(vf[h].path, SCE_O_RDONLY, 0);
++    int fd = df_open(vf[h].path);
 +    if (fd < 0) return 0;
 +    vf[h].fd = fd;
 +    vf[h].used = ++vf_tick;
@@ -1654,11 +1844,11 @@ index 0000000..b7369c3
 +}
 +int hle_plat_open(const char *path)
 +{
-+    SceIoStat st;
-+    if (nvf >= MAX_VFILES || sceIoGetstat(path, &st) < 0 || SCE_S_ISDIR(st.st_mode)) return -1;
++    int64_t size = nvf >= MAX_VFILES ? -1 : df_size(path);
++    if (size < 0) return -1;
 +    vf[nvf].path = strdup(path);
 +    vf[nvf].fd = -1;
-+    vf[nvf].size = st.st_size;
++    vf[nvf].size = size;
 +    return nvf++;
 +}
 +/* MEGAMIX-READAHEAD2: up to 3 sequential streams (places in a file, not whole files) at a time, a ring of RA_SIZE bytes each. [rpos, wpos) of the file is in
@@ -1700,12 +1890,12 @@ index 0000000..b7369c3
 +            sceKernelUnlockMutex(ra_mtx, 1);
 +            if (k < 0) break;
 +            if (ra[k].fdh != h || ra[k].fd < 0) {
-+                if (ra[k].fd >= 0) sceIoClose(ra[k].fd);
-+                ra[k].fd = sceIoOpen(vf[h].path, SCE_O_RDONLY, 0);
++                if (ra[k].fd >= 0) df_close(ra[k].fd);
++                ra[k].fd = df_open(vf[h].path);
 +                ra[k].fdh = h;
 +            }
 +            if (!ra[k].b) ra[k].b = (uint8_t *)memalign(64, RA_SIZE);
-+            int got = ra[k].fd < 0 || !ra[k].b ? -1 : sceIoPread(ra[k].fd, ra[k].b + at % RA_SIZE, n, (SceOff)at);
++            int got = ra[k].fd < 0 || !ra[k].b ? -1 : df_pread(ra[k].fd, ra[k].b + at % RA_SIZE, n, at);
 +            sceKernelLockMutex(ra_mtx, 1, NULL);
 +            if (ra[k].gen == g) { if (got == (int)n) ra[k].wpos += n; else ra[k].bad = 1; }
 +            sceKernelUnlockMutex(ra_mtx, 1);
@@ -1789,10 +1979,10 @@ index 0000000..b7369c3
 +static SceUID rc_mtx = -1;
 +static void rc_lock(void) { sceKernelLockMutex(rc_mtx, 1, NULL); }
 +static void rc_unlock(void) { sceKernelUnlockMutex(rc_mtx, 1); }
-+static int rc_os_read(int fd, void *d, uint32_t n, uint64_t off) { return sceIoPread(fd, d, n, (SceOff)off); }
-+static int rc_os_open(const char *path) { return sceIoOpen(path, SCE_O_RDONLY, 0); }
-+static void rc_os_close(int fd) { sceIoClose(fd); }
-+static int64_t rc_os_size(const char *path) { SceIoStat st; return sceIoGetstat(path, &st) < 0 ? -1 : (int64_t)st.st_size; }
++static int rc_os_read(int fd, void *d, uint32_t n, uint64_t off) { return df_pread(fd, d, n, off); }
++static int rc_os_open(const char *path) { return df_open(path); }
++static void rc_os_close(int fd) { df_close(fd); }
++static int64_t rc_os_size(const char *path) { return df_size(path); }
 +static void rc_os_sleep_ms(int ms) { sceKernelDelayThread((SceUInt)ms * 1000u); }
 +static uint32_t rc_os_ms(void) { return (uint32_t)(now_us() / 1000); }
 +static int rc_os_busy(void)                                    /* a movie or a song needs the card first */
@@ -1883,14 +2073,14 @@ index 0000000..b7369c3
 +            static SceUID afd = -1;
 +            static int ah = -1;
 +            if (ah != aj.h) {
-+                if (afd >= 0) sceIoClose(afd);
-+                afd = sceIoOpen(vf[aj.h].path, SCE_O_RDONLY, 0);
++                if (afd >= 0) df_close(afd);
++                afd = df_open(vf[aj.h].path);
 +                ah = afd >= 0 ? aj.h : -1;
 +            }
 +            for (uint32_t done = 0; done < aj.n && aj.r >= 0;) {
 +                uint32_t m = aj.n - done < (128u << 10) ? aj.n - done : (128u << 10);
 +                rc_reading = 1;
-+                if (afd < 0 || sceIoPread(afd, aj.dst + done, m, (SceOff)(aj.off + done)) != (int)m) aj.r = -1;
++                if (afd < 0 || df_pread(afd, aj.dst + done, m, aj.off + done) != (int)m) aj.r = -1;
 +                rc_last_read_ms = rc_os_ms();
 +                done += m;
 +            }
@@ -1901,7 +2091,7 @@ index 0000000..b7369c3
 +            int ok = vf_ensure(aj.h);
 +            if (ok && !(keep && rc_read(aj.f, vf[aj.h].fd, aj.off + done, aj.dst + done, m))) {
 +                rc_reading = 1;
-+                ok = sceIoPread(vf[aj.h].fd, aj.dst + done, m, (SceOff)(aj.off + done)) == (int)m;
++                ok = df_pread(vf[aj.h].fd, aj.dst + done, m, aj.off + done) == (int)m;
 +                rc_reading = 0;
 +                rc_last_read_ms = rc_os_ms();
 +            }
@@ -1987,14 +2177,15 @@ index 0000000..b7369c3
 +    int f = rc_fid(h), a = 1;
 +    if (f >= 0 && n <= rc_file[f].size - (int64_t)off && rc_has(f, off, n)) {
 +        if (!vf_ensure(h)) return -1;                          /* a block may still go before it is copied */
-+        if (!rc_read(f, vf[h].fd, off, (uint8_t *)dst, n)) r = sceIoPread(vf[h].fd, dst, n, (SceOff)off);
++        if (!rc_read(f, vf[h].fd, off, (uint8_t *)dst, n)) r = df_pread(vf[h].fd, dst, n, off);
 +    } else if ((a = ra_read(h, off, (uint8_t *)dst, n)) != 1) {
 +        if (!vf_ensure(h)) return -1;
 +        int stream = a == 2 && !(n & 0xFFFFFu);                /* a movie: not kept */
-+        if (f < 0 || stream || !rc_read(f, vf[h].fd, off, (uint8_t *)dst, n)) r = sceIoPread(vf[h].fd, dst, n, (SceOff)off);
++        if (f < 0 || stream || !rc_read(f, vf[h].fd, off, (uint8_t *)dst, n)) r = df_pread(vf[h].fd, dst, n, off);
 +        if (a == 2) ra_start(h, off + n);
 +    }
 +    SceInt64 us = now_us() - t0;
++    df_report(0);
 +    static uint64_t rc_said;
 +    if (rc_on > 0 && rc_hit_b + rc_miss_b > rc_said + (8u << 20)) {
 +        rc_said = rc_hit_b + rc_miss_b;
@@ -2020,6 +2211,7 @@ index 0000000..b7369c3
 +
 +void hle_plat_exit(int code)
 +{
++    df_report(1);
 +    if (rc_on > 0) LOG("vita: read cache: %llu KB from RAM, %llu KB from the card\n", (unsigned long long)(rc_hit_b >> 10), (unsigned long long)(rc_miss_b >> 10));
 +    LOG("vita: exit code %d after %.1f s (disc reads %llu, %llu KB)\n", code, hle_host_seconds(),
 +        (unsigned long long)io_reads, (unsigned long long)(io_bytes >> 10));
@@ -2174,6 +2366,7 @@ index 0000000..b7369c3
 +    snprintf(disc, sizeof disc, "%sdisc", data_dir);
 +    snprintf(map, sizeof map, "%sdiscmap.txt", data_dir);
 +    snprintf(meta, sizeof meta, "%siso_meta.bin", data_dir);
++    di_init(data_dir, map);
 +    if (!hle_disc_init(disc, map, meta)) { LOG("FATAL: cannot read %s\n", map); hle_plat_exit(4); }
 +    snprintf(mc, sizeof mc, "%smemcard", data_dir);
 +    sceIoMkdir(mc, 0777);

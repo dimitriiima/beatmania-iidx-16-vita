@@ -58,7 +58,7 @@ com ele ligado, a música é jogada normalmente, mas o recorde não é salvo.
 
 **Você precisa de:**
 - a ISO do **seu** disco 1 de *beatmania IIDX 16 EMPRESS + PREMIUM BEST* (SLPM-55221, versão 1.02);
-- uns 14 GB livres no PC e 5 GB no cartão do Vita;
+- uns 6 GB livres no PC (depois sobra menos de 1 GB usado) e 5 GB no cartão do Vita, em exFAT;
 - um PS Vita com HENkaku/Enso, VitaShell e `libshacccg.suprx`;
 - no Windows, o [MSYS2](https://www.msys2.org), terminal **CLANG64**, com
   `pacman -S git make mingw-w64-clang-x86_64-python`;
@@ -75,11 +75,14 @@ python3 instalar.py --iso "C:/caminho/EMPRESS.iso"
 
 O primeiro comando do instalador só confere as ferramentas. O segundo faz o resto e termina com `=== PRONTO`. Se algo
 parar, rode o mesmo comando de novo: ele continua de onde parou. Depois ligue o Vita no USB pelo VitaShell e copie os
-dados (troque `G:` pela letra do cartão):
+dados e a ISO (troque `G:` pela letra do cartão):
 
 ```
 python3 instalar.py --vita G:
 ```
+
+O Vita lê o jogo direto da ISO, que fica em `ux0:data/BM16/` (qualquer nome terminado em `.iso`, sem compactação). Os
+arquivos extraídos em `ux0:data/BM16/disc/` também servem, e só eles são usados com `disc_iso=0` no `ps2rc.cfg`.
 
 Tudo fica em `C:/iidx16vita` (mude com `--pasta`). **Não publique nada dessa pasta**: ela é feita do seu disco. Para usar
 ícones seus na tela inicial, coloque uma pasta `sce_sys` nela.

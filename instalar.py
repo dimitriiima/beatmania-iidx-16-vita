@@ -6,7 +6,7 @@
 O que ele faz (cada etapa pronta e pulada na proxima vez; se algo parar, rode o mesmo comando de novo):
   1. confere as ferramentas e o espaco em disco
   2. baixa o PS2RC v0.2.1 e aplica as mudancas deste repositorio
-  3. confere e extrai o seu disco (SLPM-55221, versao 1.02)
+  3. confere a ISO do seu disco (SLPM-55221, versao 1.02); ela nao e extraida, so lida
   4. gera o que vem do disco: driver de som e lista de funcoes
   5. baixa o EMPRESS MEGAMIX e prepara o jogo com ele
   6. traduz o jogo para C
@@ -14,12 +14,13 @@ O que ele faz (cada etapa pronta e pulada na proxima vez; se algo parar, rode o 
   8. monta a pasta de dados do Vita
 
 Opcoes:
-  --pasta PASTA    onde trabalhar (padrao: C:/iidx16vita no Windows, ~/iidx16vita nos outros); uns 14 GB livres
-  --vita G:        copia os dados para o Vita ligado no USB (so o que mudou)
+  --pasta PASTA    onde trabalhar (padrao: C:/iidx16vita no Windows, ~/iidx16vita nos outros); uns 6 GB livres
+  --vita G:        copia os dados e a ISO para o Vita ligado no USB (so o que falta)
   --jobs N         compilacoes ao mesmo tempo (padrao: metade dos nucleos)
   --conferir       so a etapa 1
   --ate N          para depois da etapa N
   --sem-conferir-iso   nao calcula o SHA-256 da ISO (leva 1-2 minutos)
+  --guardar-base   nao apaga a base do MEGAMIX (4,3 GB) depois de usada
 
 Nada do que ele gera pode ser publicado: sao arquivos e codigo do seu disco.
 No Windows, rode no terminal MSYS2 CLANG64. So usa a biblioteca padrao do Python (3.11 ou mais novo).
@@ -32,6 +33,7 @@ BASE, MMX = "SLPM-55221_v1.02", "SLPM-55221_MEGAMIX"
 PS2RC_URL, PS2RC_TAG = "https://github.com/SandstoneDev/PS2RC.git", "v0.2.1"
 PS2RC_COMMIT = "8cd56bb6feee32f963d6e430ff0eda85565d1005"
 PATCH = REPO / "patches" / "ps2rc-v0.2.1-vita.patch"
+ISO_BYTES = 4362993664
 ISO_SHA256 = "9adf96aedf66e0e9906a0a8827d7380c20710c7d6580f9ef3ab627fefc5ae6ab"
 ELF_SHA256 = "0daef4193e51ed3c49f49db9d84aa673d9aab783d004bec4fa6a02f6d520914f"
 VGL = {"include": ["vitaGL.h", "vitashark.h", "shacccg_ext.h", "math_neon.h"],
@@ -137,8 +139,9 @@ def check_tools(root):
         elif "GL_COLOR_INDEX8_EXT" not in h.read_text(errors="replace"):
             bad.append("a vitaGL do VitaSDK e antiga demais: atualize com  vdpm vitaGL")
     free = shutil.disk_usage(root).free / 1e9
-    if free < 14 and not (root / "megamix" / "base" / "megamix-package.json").is_file():
-        bad.append("so %.1f GB livres em %s: precisa de uns 14 GB" % (free, posix(root)))
+    need = 1 if (root / "megamix" / "vita" / "megamix" / "assets.txt").is_file() or (root / "megamix" / "base" / "megamix-package.json").is_file() else 6
+    if free < need:
+        bad.append("so %.1f GB livres em %s: precisa de uns %d GB" % (free, posix(root), need))
     for b in bad:
         say("  - " + b)
     if bad:
@@ -235,33 +238,38 @@ def link(at, to):
 
 
 # ------------------------------------------------------------------------------------------------ 3. the disc
+SMALL = 8 << 20                                                # smaller files of the disc are extracted, the others stay in the ISO
+
+
 def get_disc(root, ps2, done, iso, check):
     work, out = root / "work", root / "discs" / "SLPM-55221"
     dm, meta = work / "discmap.txt", work / "iso_meta.bin"
+    if iso:
+        iso = Path(iso).resolve()
+        if not iso.is_file():
+            die("ISO nao encontrada: %s" % iso)
     if done.is_("disco", ISO_SHA256, dm, meta, out / "SLPM_552.21"):
-        say("  disco: ja extraido em %s" % posix(out))
+        if iso and str(iso) != done.d.get("iso"):              # moved: the same size and program are enough here
+            if iso.stat().st_size != ISO_BYTES or program_of(ps2, iso) != ELF_SHA256:
+                die("%s nao e a ISO conferida antes" % iso)
+            done.set("iso", str(iso))
+        say("  disco: ja conferido")
         return out
     if not iso:
         die("diga onde esta a ISO do seu disco:  --iso \"C:/caminho/EMPRESS.iso\"")
-    iso = Path(iso)
-    if not iso.is_file():
-        die("ISO nao encontrada: %s" % iso)
-    sys.path.insert(0, str(ps2))
+    if program_of(ps2, iso) != ELF_SHA256:
+        die("esta ISO nao e o disco 1 do beatmania IIDX 16 EMPRESS + PREMIUM BEST, versao 1.02 (SLPM-55221)")
+    if check:
+        say("  conferindo a ISO inteira (1-2 minutos) ...")
+        if sha(iso) != ISO_SHA256:
+            die("a ISO tem o programa certo, mas o resto difere da copia conhecida. Gere a ISO de novo a partir do disco.\n"
+                "    (se tiver certeza de que ela esta boa: --sem-conferir-iso)")
     from ps2rc.convert import disc as D
     d = D.IsoDisc(str(iso))
     try:
-        f = d.find("SLPM_552.21")
-        if not f or hashlib.sha256(d.read(f)).hexdigest() != ELF_SHA256:
-            die("esta ISO nao e o disco 1 do beatmania IIDX 16 EMPRESS + PREMIUM BEST, versao 1.02 (SLPM-55221)")
-        if check:
-            say("  conferindo a ISO inteira (1-2 minutos) ...")
-            if sha(iso) != ISO_SHA256:
-                die("a ISO tem o programa certo, mas o resto difere da copia conhecida. Gere a ISO de novo a partir do disco.\n"
-                    "    (se tiver certeza de que ela esta boa: --sem-conferir-iso)")
-        say("  extraindo %d arquivos (%.1f GB) ..." % (len(d.files), d.total_size() / 1e9))
         for f in d.files:
             p = out.joinpath(*f.rel.split("/"))
-            if p.is_file() and p.stat().st_size == f.size:
+            if f.size > SMALL or (p.is_file() and p.stat().st_size == f.size):
                 continue
             p.parent.mkdir(parents=True, exist_ok=True)
             tmp = p.with_name(p.name + ".parte")
@@ -274,9 +282,46 @@ def get_disc(root, ps2, done, iso, check):
         meta.write_bytes(D.iso_meta(d, "real"))
     finally:
         d.close()
+    done.set("iso", str(iso))
     done.set("disco", ISO_SHA256)
-    say("  disco extraido em %s" % posix(out))
+    say("  ISO conferida: %s (nao a apague: ela e lida daqui)" % posix(iso))
     return out
+
+
+def program_of(ps2, iso):
+    """SHA-256 of the game's program in the ISO, None = it is not there."""
+    if str(ps2) not in sys.path:
+        sys.path.insert(0, str(ps2))
+    from ps2rc.convert import disc as D
+    try:
+        d = D.IsoDisc(str(iso))
+    except D.DiscError:
+        return None
+    try:
+        f = d.find("SLPM_552.21")
+        return hashlib.sha256(d.read(f)).hexdigest() if f else None
+    finally:
+        d.close()
+
+
+def disc_map(root):
+    """(sector, size, path) of every file of the disc."""
+    for line in (root / "work" / "discmap.txt").read_text(encoding="ascii").splitlines():
+        p = line.split(None, 3)
+        if len(p) == 4:
+            yield int(p[0]), int(p[1]), p[3].strip()
+
+
+def in_folder(root, folder):
+    """Are all the disc's files in this folder (an installation of before, or a card without the ISO)?"""
+    return all((folder / rel).is_file() and (folder / rel).stat().st_size == n for _, n, rel in disc_map(root))
+
+
+def the_iso(done):
+    iso = Path(done.d.get("iso") or "?")
+    if not iso.is_file() or iso.stat().st_size != ISO_BYTES:
+        die("a ISO do disco nao esta mais em %s: diga onde ela esta com  --iso" % (posix(iso) if done.d.get("iso") else "nenhum lugar conhecido"))
+    return iso
 
 
 # ------------------------------------------------------------------------------------------------ 4. made from the disc
@@ -336,7 +381,22 @@ def runtime_files():
     return out
 
 
-def megamix(root, done, disc):
+def real_iso(P, path, disc, root):
+    """The ISO file with what preparo.py asks of its VirtualIso: which file of the disc a place belongs to."""
+    class RealIso(P.VirtualIso):
+        def __init__(self):
+            self.size, self.disc = path.stat().st_size, os.path.abspath(disc)
+            self.parts = sorted((lsn * 2048, n, os.path.join(self.disc, rel), 0) for lsn, n, rel in disc_map(root))
+
+        def open(self, mode="rb"):
+            return open(path, "rb")
+
+        def __fspath__(self):
+            return "<%s>" % path.name
+    return RealIso()
+
+
+def megamix(root, done, disc, keep):
     files = runtime_files()
     key = hashlib.sha256(json.dumps({n: hashlib.sha256(d).hexdigest() for n, d in files.items()}, sort_keys=True).encode()).hexdigest()
     elf = root / "work" / "megamix" / "image.elf"
@@ -347,7 +407,10 @@ def megamix(root, done, disc):
     mm = root / "megamix"
     mm.mkdir(parents=True, exist_ok=True)
     builder = P.get_builder(mm)
-    iso = P.VirtualIso(str(disc), str(root / "work" / "discmap.txt"), str(root / "work" / "iso_meta.bin"))
+    if in_folder(root, disc):                                  # extracted by an older version of this script
+        iso = P.VirtualIso(str(disc), str(root / "work" / "discmap.txt"), str(root / "work" / "iso_meta.bin"))
+    else:
+        iso = real_iso(P, the_iso(done), disc, root)
     base, out = mm / "base", mm / "out"
     try:
         P.build_base(builder, iso, base)
@@ -361,6 +424,9 @@ def megamix(root, done, disc):
     P.run_image(mm, base, out, wasm)
     P.make_outputs(root, builder, base, out, files, iso)
     done.set("megamix", key)
+    if not keep:
+        say("  apagando a base (4,3 GB): o que ela tinha ja foi usado")
+        shutil.rmtree(base, ignore_errors=True)
     return elf
 
 
@@ -449,9 +515,8 @@ def build(root, ps2, sdk, jobs):
 
 
 # ------------------------------------------------------------------------------------------------ 8. the Vita's data
-def data_files(root, disc, elf):
-    """(source, path under ux0:data/BM16/) of everything the port reads."""
-    yield from ((p, "disc/" + p.relative_to(disc).as_posix()) for p in sorted(disc.rglob("*")) if p.is_file() and not p.name.endswith(".parte"))
+def data_files(root, elf):
+    """(source, path under ux0:data/BM16/) of everything the port reads, the disc apart."""
     yield root / "work" / "discmap.txt", "discmap.txt"
     yield root / "work" / "iso_meta.bin", "iso_meta.bin"
     mv = root / "megamix" / "vita" / "megamix"
@@ -462,17 +527,39 @@ def data_files(root, disc, elf):
 KEEP = ("megamix/launcher.cfg", "megamix/port_options.cfg", "megamix/launcher.cfg.pending", "megamix/debug.cfg")   # the player's settings
 
 
-def vita_data(root, disc, elf, drive):
-    files = list(data_files(root, disc, elf))
+def copy(p, q):
+    n, done, said, t0 = p.stat().st_size, 0, 0, time.time()
+    try:
+        with open(p, "rb") as f, open(q, "wb") as o:
+            while blk := f.read(4 << 20):
+                o.write(blk)
+                done += len(blk)
+                if n > 1 << 30 and done * 10 // n > said:
+                    said = done * 10 // n
+                    say("    %s: %d%% (%.0f MB/s)" % (p.name, said * 10, done / 1e6 / max(0.1, time.time() - t0)))
+    except OSError as e:
+        q.unlink(missing_ok=True)
+        die("a copia de %s parou: %s%s" % (p.name, e, "\n    Um cartao em FAT32 nao aceita arquivos de mais de 4 GB: formate em exFAT." if done >= (4 << 30) - (8 << 20) else ""))
+
+
+def vita_data(root, done, elf, drive):
+    files = list(data_files(root, elf))
     total = sum(p.stat().st_size for p, _ in files)
     (root / "vita_arquivos.txt").write_text("".join("%s\t%s\n" % (rel, posix(p)) for p, rel in files), encoding="utf-8")
     if not drive:
-        say("  %d arquivos (%.1f GB) para ux0:data/BM16/. Ligue o Vita no USB (VitaShell) e rode de novo com  --vita G:" % (len(files), total / 1e9))
+        say("  %d arquivos (%.0f MB) e a ISO (4,4 GB) para ux0:data/BM16/. Ligue o Vita no USB (VitaShell) e rode de novo com  --vita G:"
+            % (len(files), total / 1e6))
         return
     top = Path(drive + "/" if re.fullmatch(r"[A-Za-z]:", drive) else drive)
     if not (top / "data").is_dir() and not (top / "app").is_dir():
         die("%s nao parece o cartao do Vita (falta a pasta data)" % drive)
     dst, todo = top / "data" / "BM16", []
+    if in_folder(root, dst / "disc"):
+        say("  disco: o Vita ja tem os arquivos dele na pasta disc")
+    elif any(p.suffix.lower() == ".iso" and p.stat().st_size == ISO_BYTES for p in (dst.iterdir() if dst.is_dir() else ())):
+        say("  disco: a ISO ja esta no Vita")
+    else:
+        files.append((the_iso(done), "EMPRESS.iso"))
     for p, rel in files:
         q = dst / rel
         if q.is_file() and (rel in KEEP or (q.stat().st_size == p.stat().st_size and (p.stat().st_size > 64 << 20 or q.read_bytes() == p.read_bytes()))):
@@ -481,11 +568,14 @@ def vita_data(root, disc, elf, drive):
     need = sum(p.stat().st_size - (q.stat().st_size if q.is_file() else 0) for p, q in todo)
     if need > shutil.disk_usage(top).free - (50 << 20):
         die("faltam %.1f GB livres no cartao do Vita" % ((need - shutil.disk_usage(top).free) / 1e9 + 0.05))
+    if not todo:
+        say("  o Vita ja tem tudo")
+        return
     say("  copiando %d arquivos (%.1f GB) para %s ..." % (len(todo), sum(p.stat().st_size for p, _ in todo) / 1e9, posix(dst)))
     for p, q in todo:
         q.parent.mkdir(parents=True, exist_ok=True)
         tmp = q.with_name(q.name + ".parte")
-        shutil.copyfile(p, tmp)
+        copy(p, tmp)
         os.replace(tmp, q)
     say("  dados copiados")
 
@@ -497,6 +587,7 @@ def main():
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--ate", type=int, default=TOTAL)
     ap.add_argument("--conferir", action="store_true"); ap.add_argument("--sem-conferir-iso", action="store_true")
+    ap.add_argument("--guardar-base", action="store_true")
     a = ap.parse_args()
     if a.help:
         say(__doc__)
@@ -527,7 +618,7 @@ def main():
     from_disc(root, ps2, done, disc)
     upto(4)
     step(5, "EMPRESS MEGAMIX")
-    elf = megamix(root, done, disc)
+    elf = megamix(root, done, disc, a.guardar_base)
     upto(5)
     step(6, "traducao")
     translate(root, ps2, done, elf)
@@ -536,7 +627,7 @@ def main():
     vpk = build(root, ps2, sdk, a.jobs)
     upto(7)
     step(8, "dados do Vita")
-    vita_data(root, disc, elf, a.vita)
+    vita_data(root, done, elf, a.vita)
     say("\n=== PRONTO. Instale no Vita: %s" % posix(vpk))
     say("    O Vita tambem precisa do libshacccg.suprx (procure por ShaRKBR33D) e do HENkaku/Enso.")
 

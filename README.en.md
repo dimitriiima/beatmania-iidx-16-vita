@@ -60,7 +60,7 @@ full installation on a clean PC has not been done yet.
 
 **You need:**
 - the ISO of **your own** disc 1 of *beatmania IIDX 16 EMPRESS + PREMIUM BEST* (SLPM-55221, version 1.02);
-- about 14 GB free on the PC and 5 GB on the Vita's card;
+- about 6 GB free on the PC (less than 1 GB stays in use) and 5 GB on the Vita's card, in exFAT;
 - a PS Vita with HENkaku/Enso, VitaShell and `libshacccg.suprx`;
 - on Windows, [MSYS2](https://www.msys2.org), the **CLANG64** terminal, with
   `pacman -S git make mingw-w64-clang-x86_64-python`;
@@ -76,12 +76,15 @@ python3 instalar.py --iso "C:/path/EMPRESS.iso"
 ```
 
 The first run only checks the tools. The second does the rest and ends with `=== PRONTO`. If something stops, run the
-same command again: it goes on from there. Then connect the Vita over USB with VitaShell and copy the data (use your
+same command again: it goes on from there. Then connect the Vita over USB with VitaShell and copy the data and the ISO (use your
 card's letter instead of `G:`):
 
 ```
 python3 instalar.py --vita G:
 ```
+
+The Vita reads the game straight from the ISO in `ux0:data/BM16/` (any name ending in `.iso`, not compressed). The
+extracted files in `ux0:data/BM16/disc/` work too, and `disc_iso=0` in `ps2rc.cfg` uses only them.
 
 Everything stays in `C:/iidx16vita` (change it with `--pasta`). **Do not publish anything from that folder**: it is made
 from your disc. For your own home screen pictures, put a `sce_sys` folder in it.
