@@ -6,7 +6,9 @@ from pathlib import Path
 
 ISO_BYTES = 4362993664
 ISO_SHA256 = "9adf96aedf66e0e9906a0a8827d7380c20710c7d6580f9ef3ab627fefc5ae6ab"
-RELEASE_URL = "https://github.com/marysiamzawka/empress-megamix/releases/latest/download/megamix.zip"
+# one release only: the VPK and the songs must come from the same one (its code is what the VPK was translated from)
+RELEASE_URL = "https://github.com/marysiamzawka/empress-megamix/releases/download/build-19-11-2026-44582204793-1/megamix.zip"
+RELEASE_SHA256 = "4ae0fed769762f638f596699d671a25fa56b4bf707ecb43837b5f7f9351a9f10"
 SECTOR = 2048
 
 
@@ -130,10 +132,12 @@ def get_builder(mm):
         return b
     z = mm / "megamix.zip"
     if not z.is_file():
-        say("  baixando o builder do MEGAMIX (release mais recente do GitHub) ...")
+        say("  baixando o builder do MEGAMIX (GitHub, 16 MB) ...")
         tmp = z.with_suffix(".part")
         with urllib.request.urlopen(RELEASE_URL, timeout=120) as r, open(tmp, "wb") as f:
             shutil.copyfileobj(r, f)
+        if hashlib.sha256(tmp.read_bytes()).hexdigest() != RELEASE_SHA256:
+            die("o download do MEGAMIX veio diferente do esperado: rode de novo")
         os.replace(tmp, z)
     b.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(z) as zf:

@@ -1183,10 +1183,10 @@ index 0000000..2ee9911
 +        .size   hle_ctx_trampoline, . - hle_ctx_trampoline
 diff --git a/hle/vita/hle_disciso.h b/hle/vita/hle_disciso.h
 new file mode 100644
-index 0000000..f0f9a12
+index 0000000..f6786ac
 --- /dev/null
 +++ b/hle/vita/hle_disciso.h
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,317 @@
 +/* hle_disciso.h - MEGAMIX-DISCISO: the original disc files read from the disc image itself. Included by hle_vita.c (and by
 + * the PC test).
 + *
@@ -1226,9 +1226,87 @@ index 0000000..f0f9a12
 +    snprintf(b, n, "%s%s", BD_ROOT, path + l);
 +    return bd_ends(path, ".cfg") || bd_ends(path, ".cfg.pending") ? 2 : 1;
 +}
++/* MEGAMIX-SONGSDIR: songs of the player's other discs, in <data>/musicas/ (made on the PC by the song converter, without
++ * building the VPK again): the program image with the longer song list, its tables and the songs. While it is in use its files
++ * come before the VPK's. sg_check (hle_vita.c: sg_same_code) refuses a folder that is incomplete or that was made for another
++ * version of the port. ps2rc.cfg songs_folder = 0: not used. */
++#define SG_DIR "musicas/"
++static char sg_data[300];                                      /* "" = no songs folder in use */
++static int sg_songs;
++static int sg_path(const char *path, char *b, size_t n)        /* 1 = path has a place in the songs folder */
++{
++    size_t l = strlen(sg_data);
++    if (!l || strncmp(path, sg_data, l) || bd_ends(path, ".cfg") || bd_ends(path, ".cfg.pending")) return 0;
++    return snprintf(b, n, "%s" SG_DIR "%s", sg_data, path + l) < (int)n;
++}
++static int64_t bd_size1(const char *path);
++/* the list of the folder's main files, the last thing the converter writes: 1 = all there, 0 = no folder, -1 = not whole */
++static int sg_init(const char *data)
++{
++    const char *v = hle_cfg_get("songs_folder");
++    static char t[16384];
++    char p[400], rel[200];
++    snprintf(p, sizeof p, "%s" SG_DIR "musicas.txt", data);
++    if (v && *v == '0') { LOG("vita: the songs folder is not used (cfg songs_folder = 0)\n"); return 0; }
++    SceUID fd = sceIoOpen(p, SCE_O_RDONLY, 0);
++    if (fd < 0) {
++        snprintf(p, sizeof p, "%s" SG_DIR HLE_PACK_BOOT_ELF, data);
++        if (bd_size1(p) < 0) return 0;
++        LOG("vita: songs folder without its list (copy not finished?)\n");
++        return -1;
++    }
++    int n = sceIoRead(fd, t, sizeof t - 1), whole = 0, files = 0;
++    sceIoClose(fd);
++    t[n > 0 ? n : 0] = 0;
++    if (sscanf(t, "ps2rc-musicas 1 %d", &sg_songs) != 1) { LOG("vita: songs folder: unknown list\n"); return -1; }
++    for (char *l = t; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : l) {
++        long long want;
++        if (!strncmp(l, "fim", 3)) whole = 1;
++        if (sscanf(l, "f %lld %199[^\r\n]", &want, rel) != 2) continue;
++        snprintf(p, sizeof p, "%s" SG_DIR "%s", data, rel);
++        int64_t have = bd_size1(p);
++        files++;
++        if (have != want) { LOG("vita: songs folder: %s has %lld bytes, not %lld\n", rel, (long long)have, want); return -1; }
++    }
++    if (!whole || !files) { LOG("vita: songs folder: its list is cut\n"); return -1; }
++    snprintf(sg_data, sizeof sg_data, "%s", data);
++    return 1;
++}
++#ifdef HLE_PACK_LIVE_IMM
++/* the program in ram (from the songs folder) against the one the port was translated from (elf: an open file): the same code,
++   but for the constants of the live_imm instructions. NULL = the same, else what is wrong */
++static const char *sg_same_code(SceUID elf, const uint8_t *ram)
++{
++    static const uint32_t range[][2] = {HLE_PACK_CODE_RANGES}, live[] = {HLE_PACK_LIVE_IMM};
++    static uint8_t b[32768];
++    static char why[80];
++    uint32_t eh[13], ph[8];
++    if (sceIoPread(elf, eh, 52, 0) != 52 || memcmp(eh, "\x7f" "ELF", 4) || sceIoPread(elf, ph, 32, eh[7]) != 32 || ph[0] != 1) return "the VPK's program cannot be read";
++    for (unsigned r = 0; r < sizeof range / sizeof *range; r++)
++        for (uint32_t a = range[r][0]; a < range[r][1];) {
++            uint32_t n = range[r][1] - a < sizeof b ? range[r][1] - a : (uint32_t)sizeof b;
++            if (a < ph[2] || a + n > ph[2] + ph[4]) return "the VPK's program has another size";
++            if (sceIoPread(elf, b, n, (SceOff)(ph[1] + (a - ph[2]))) != (int)n) return "the VPK's program cannot be read";
++            if (memcmp(b, ram + a, n))
++                for (uint32_t i = 0; i < n; i += 4) {
++                    uint32_t x, y;
++                    memcpy(&x, b + i, 4);
++                    memcpy(&y, ram + a + i, 4);
++                    if (x == y) continue;
++                    unsigned k = 0;
++                    while (k < sizeof live / sizeof *live && live[k] != a + i) k++;
++                    if (k == sizeof live / sizeof *live || (x ^ y) >> 16) { snprintf(why, sizeof why, "other code at %08x", (unsigned)(a + i)); return why; }
++                }
++            a += n;
++        }
++    return NULL;
++}
++#endif
 +static SceUID bd_open(const char *path)
 +{
 +    char b[400];
++    SceUID s = sg_path(path, b, sizeof b) ? sceIoOpen(b, SCE_O_RDONLY, 0) : -1;
++    if (s >= 0) return s;
 +    int k = bd_path(path, b, sizeof b);
 +    SceUID fd = k == 1 ? sceIoOpen(b, SCE_O_RDONLY, 0) : -1;
 +    if (fd < 0) fd = sceIoOpen(path, SCE_O_RDONLY, 0);
@@ -1243,6 +1321,8 @@ index 0000000..f0f9a12
 +static int64_t bd_size(const char *path)
 +{
 +    char b[400];
++    int64_t s = sg_path(path, b, sizeof b) ? bd_size1(b) : -1;
++    if (s >= 0) return s;
 +    int k = bd_path(path, b, sizeof b);
 +    int64_t r = k == 1 ? bd_size1(b) : -1;
 +    if (r < 0) r = bd_size1(path);
@@ -1822,10 +1902,10 @@ index 0000000..e9fe9c1
 +}
 diff --git a/hle/vita/hle_vita.c b/hle/vita/hle_vita.c
 new file mode 100644
-index 0000000..0518b27
+index 0000000..54ea125
 --- /dev/null
 +++ b/hle/vita/hle_vita.c
-@@ -0,0 +1,810 @@
+@@ -0,0 +1,852 @@
 +/* hle_vita.c - PS Vita platform layer of the HLE runtime (vitasdk, native ARM VPK) + the entry point.
 + *
 + * Follows hle_plat.h like the host (hle/host/hle_host.c) and PSP (hle/psp/hle_psp.c) layers:
@@ -2441,7 +2521,8 @@ index 0000000..0518b27
 +static int load_elf(const char *path, uint32_t *entry)
 +{
 +    char in_vpk[400];                                    /* MEGAMIX-VPKDATA: the one that the VPK was made from */
-+    FILE *f = bd_path(path, in_vpk, sizeof in_vpk) ? fopen(in_vpk, "rb") : NULL;
++    FILE *f = sg_path(path, in_vpk, sizeof in_vpk) ? fopen(in_vpk, "rb") : NULL;      /* MEGAMIX-SONGSDIR */
++    if (!f && bd_path(path, in_vpk, sizeof in_vpk)) f = fopen(in_vpk, "rb");
 +    if (!f) f = fopen(path, "rb");
 +    if (!f) return 0;
 +    uint8_t eh[52];
@@ -2465,6 +2546,46 @@ index 0000000..0518b27
 +    fclose(f);
 +    *entry = e;
 +    return 1;
++}
++
++/* MEGAMIX-SONGSDIR: <data>/musicas/ is used when it is whole and made for this port; else the player is told and the game
++   starts with its own songs */
++static void songs_folder(const char *elf)
++{
++    int s = sg_init(data_dir);
++    if (!s) return;
++    const char *why = "it is not complete";
++#ifdef HLE_PACK_LIVE_IMM
++    if (s > 0) {
++        uint32_t e;
++        SceUID fd = -1;
++        why = load_elf(elf, &e) ? NULL : "its program cannot be read";
++        if (!why) {
++            char keep[sizeof sg_data];
++            memcpy(keep, sg_data, sizeof keep);
++            sg_data[0] = 0;                              /* the VPK's own program */
++            fd = bd_open(elf);
++            memcpy(sg_data, keep, sizeof keep);
++            why = fd < 0 ? "the VPK's program cannot be read" : sg_same_code(fd, hle_ram);
++            if (fd >= 0) sceIoClose(fd);
++        }
++        memset(hle_ram, 0, HLE_RAM_SIZE);
++        if (!why) {
++            LOG("vita: %d songs of other discs, from %s" SG_DIR " (cfg songs_folder) (real %.2f s)\n", sg_songs, data_dir, hle_host_seconds());
++            return;
++        }
++    }
++#else
++    (void)elf;
++    why = "this port was not built for it";
++#endif
++    sg_data[0] = 0;
++    LOG("vita: the songs folder is not used: %s\n", why);
++    const char *t[] = {"As músicas de outros discos não vão aparecer.", "",
++                       s < 0 ? "A pasta musicas está incompleta: copie de novo" : "A pasta musicas foi feita para outra versão",
++                       s < 0 ? "tudo o que o conversor gerou para:" : "deste VPK: converta as músicas de novo. Pasta:", data_dir, "",
++                       "O jogo abre só com as músicas do EMPRESS.", "Aperte um botão para continuar."};
++    vmenu_notice(t, 8);
 +}
 +
 +/* ------------------------------------------------------------------ ps2rc.cfg (the platform's keys) */
@@ -2558,6 +2679,7 @@ index 0000000..0518b27
 +    snprintf(elf, sizeof elf, "%s%s", data_dir, HLE_PACK_BOOT_ELF);
 +    uint32_t entry = 0;
 +    bd_init(data_dir, HLE_PACK_BOOT_ELF);                /* MEGAMIX-VPKDATA */
++    songs_folder(elf);                                   /* MEGAMIX-SONGSDIR */
 +    if (!load_elf(elf, &entry)) {
 +        LOG("FATAL: cannot load the boot ELF %s\n", elf);
 +        const char *t[] = {"Faltam os arquivos do jogo.", "", "Este VPK foi feito sem eles, e a pasta", elf, "não existe. Gere o VPK de novo no PC e instale."};
@@ -3806,10 +3928,10 @@ index 0000000..d0afd62
 +};
 diff --git a/hle/vita/vita_menu.c b/hle/vita/vita_menu.c
 new file mode 100644
-index 0000000..1f376ae
+index 0000000..71d82b4
 --- /dev/null
 +++ b/hle/vita/vita_menu.c
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,323 @@
 +/* vita_menu.c - the in-game settings menu of the Vita build (VITA-MENU), see vita_menu.h.
 + * Drawn with vitaGL over the game's picture (the renderer calls vmenu_draw before every swap); the text uses an
 + * embedded bitmap font with the Latin-1 accents (vita_font.h). The game keeps running while the menu is open, but
@@ -4042,6 +4164,10 @@ index 0000000..1f376ae
 +        else if (up) break;
 +        sceKernelDelayThread(50000);
 +    }
++    sceDisplaySetFrameBuf(NULL, SCE_DISPLAY_SETBUF_NEXTFRAME);  /* MEGAMIX-SONGSDIR: the game may go on after it */
++    sceDisplayWaitVblankStart();
++    sceDisplayWaitVblankStart();
++    sceKernelFreeMemBlock(mb);
 +}
 +
 +/* UTF-8 text (Latin-1 range) at x, y; scale 1 = 12x24 px per character */
@@ -4353,7 +4479,7 @@ index 0000000..366dbb2
 +
 +main()
 diff --git a/ps2rc/analysis/functions.py b/ps2rc/analysis/functions.py
-index 6a5b5a9..837208e 100644
+index 6a5b5a9..b38c59d 100644
 --- a/ps2rc/analysis/functions.py
 +++ b/ps2rc/analysis/functions.py
 @@ -30,6 +30,14 @@ NOP = 0
@@ -4371,7 +4497,26 @@ index 6a5b5a9..837208e 100644
  _CALLER_SAVED = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 31)
  
  
-@@ -440,7 +448,9 @@ def _explore(code, start, barriers, owner, tables, commit=True):
+@@ -132,6 +140,9 @@ def _code_address_seeds(code):
+     return seeds
+ 
+ 
++NO_POINTERS = []                                       # MEGAMIX-LIVEIMM: (lo, hi) of tables that hold no code addresses
++
++
+ def _data_pointer_seeds(img, code, exclude=()):
+     seeds = set()
+     for seg in img.segments:
+@@ -140,6 +151,8 @@ def _data_pointer_seeds(img, code, exclude=()):
+         for k, v in enumerate(struct.unpack("<%dI" % n, data[:n * 4])):
+             if v & 3 or not code.inside(v) or code.inside(seg.vaddr + k * 4) or seg.vaddr + k * 4 in exclude:
+                 continue
++            if any(lo <= seg.vaddr + k * 4 < hi for lo, hi in NO_POINTERS):
++                continue
+             if _plausible_start(code, v):
+                 seeds.add(v)
+     return seeds
+@@ -440,7 +453,9 @@ def _explore(code, start, barriers, owner, tables, commit=True):
                  a += 8
                  continue
              if k == "jump":
@@ -4383,10 +4528,31 @@ index 6a5b5a9..837208e 100644
                          fn.tail_calls.add(fl.target)
                      ended_cleanly = True
 diff --git a/ps2rc/backend_c.py b/ps2rc/backend_c.py
-index 6e9afa9..5742118 100644
+index 6e9afa9..713f9c1 100644
 --- a/ps2rc/backend_c.py
 +++ b/ps2rc/backend_c.py
-@@ -1559,14 +1559,22 @@ def translate_function(img, start, addrs, jump_tables=None, func_starts=(), cach
+@@ -247,9 +247,20 @@ def _cop0_reload(i):
+     return ""
+ 
+ 
++# MEGAMIX-LIVEIMM: lui / addiu instructions whose constant the program's loader writes (addresses of tables that move with
++# their contents). Their constant is read from the instruction in the guest's memory, so one translation serves every image.
++LIVE_IMM = set()
++
++
+ def stmt(i):
+     """C statement(s) for a non-control-flow instruction."""
+     m, o = i.mnem, i.ops
++    if i.pc in LIVE_IMM:
++        if m == "lui":
++            return W(o[0][1], "SX32(rt_lw(c, 0x%08xu) << 16)" % i.pc)
++        if m == "addiu":
++            return W(o[0][1], "SX32((uint32_t)%s + (uint32_t)(int32_t)(int16_t)rt_lw(c, 0x%08xu))" % (R(o[1][1]), i.pc))
++        raise Unsupported("%08x: live_imm: %s" % (i.pc, i.text))
+     if vu0.handles(i):                                   # COP2: VU0 macro mode and the EE<->VU0 transfers
+         s = (vu0.stmt_loc if _LOCAL.get("vfloc") else vu0.stmt)(i, _LOCAL.get("vpc"), R, W, _mem_addr)
+         if s is None:
+@@ -1559,14 +1570,22 @@ def translate_function(img, start, addrs, jump_tables=None, func_starts=(), cach
      return "\n".join(head) + "\n" + body + "\n}\n"
  
  
@@ -4410,7 +4576,7 @@ index 6e9afa9..5742118 100644
      skip = set()
  
      def leave(target, at):
-@@ -1610,6 +1618,9 @@ def _translate_body(img, start, addrs, jump_tables, func_starts, cache):
+@@ -1610,6 +1629,9 @@ def _translate_body(img, start, addrs, jump_tables, func_starts, cache):
                  t = fl.target
                  lines.append("    %s %s /*FLUSH|%s=%08x*/ %s %s" % (W(31, "0x%08xull" % (a + 8)), ds_s, _xk("call", t),
                                                                    t, _pcall(_call(t), t), _reload_after(t)))
@@ -4420,7 +4586,7 @@ index 6e9afa9..5742118 100644
              elif k == "call_conditional":                  # bltzal/bgezal(l): link written whether taken or not
                  t = fl.target
                  if fl.likely:
-@@ -1626,6 +1637,8 @@ def _translate_body(img, start, addrs, jump_tables, func_starts, cache):
+@@ -1626,6 +1648,8 @@ def _translate_body(img, start, addrs, jump_tables, func_starts, cache):
                               % (R(fl.reg), link, ds_s, _pcall("%s(c, t_)" % _dispatch())))
              elif k == "jump" and _j_goto(fl.target, insns):  # j into this function's own code (crt0 loops): goto
                  lines.append("    { %s goto L_%08x; }" % (ds_s, fl.target))
@@ -4471,11 +4637,27 @@ index 92d7c6b..5237632 100644
                  jt.setdefault(own, set()).add(a)
              elif a not in entries:
                  entries.add(a)
+diff --git a/ps2rc/pack.py b/ps2rc/pack.py
+index 1238996..bf7162b 100644
+--- a/ps2rc/pack.py
++++ b/ps2rc/pack.py
+@@ -199,6 +199,11 @@ def cheader(pack):
+     for name, v in (("CODE_LO", code[0]), ("CODE_HI", code[1]), ("DATA_END", g("memory.data_end")),
+                     ("BSS_END", g("memory.bss_end")), ("RAM_END_PSP", g("memory.ram_end_psp", 0x02000000))):
+         lines.append("#define HLE_PACK_%s 0x%08xu" % (name, v))
++    live = g("translate.live_imm", [])                 # MEGAMIX-LIVEIMM: what an image may change in the translated code
++    if live:
++        rng = [code] + ([g("memory.ctor_code")] if g("memory.ctor_code") else []) + [r for r in g("memory.extra_code", []) if r not in g("translate.loaded_later", [])]
++        lines.append("#define HLE_PACK_CODE_RANGES %s" % ", ".join("{0x%08xu, 0x%08xu}" % tuple(r) for r in rng))
++        lines.append("#define HLE_PACK_LIVE_IMM %s" % ", ".join("0x%08xu" % a for a in sorted(live)))
+     ml = g("runtime.main_loop")
+     if ml:
+         lines.append("#define HLE_PACK_MAIN_LOOP_ADDR 0x%08xu" % _hook_addr(pack, ml, "main_loop"))
 diff --git a/ps2rc/pipeline/translate.py b/ps2rc/pipeline/translate.py
-index 23601a0..8dcdf6f 100644
+index 23601a0..be66d9e 100644
 --- a/ps2rc/pipeline/translate.py
 +++ b/ps2rc/pipeline/translate.py
-@@ -541,14 +541,38 @@ def translate(p, variant, out, functions=None, use_exempt=False, overlays=False,
+@@ -541,14 +541,48 @@ def translate(p, variant, out, functions=None, use_exempt=False, overlays=False,
      rules = _PspRules(hooked_addresses(p.path("build.hooks"))) if psp_rules and variant != "v0" else None
      analyse = rules.analyse_program if rules else analyse_program
      disc = p.disc()
@@ -4494,6 +4676,8 @@ index 23601a0..8dcdf6f 100644
 +                    from ps2rc.analysis import functions as _fx
 +                    _fx.LOCAL_J_RANGES.append((int(f[1], 16), int(f[1], 16) + int(f[3], 16)))
 +        say("seeds: %d extra function starts from %s" % (len(seeds) - 1, p.get("translate.seeds")))
++    from ps2rc.analysis import functions as _fnp            # MEGAMIX-LIVEIMM
++    _fnp.NO_POINTERS[:] = [tuple(r) for r in p.get("translate.no_pointers", [])]
      if functions and functions != "discover":
          funcs = pickle.load(open(functions, "rb"))
          fset = work_rel(functions)
@@ -4501,6 +4685,14 @@ index 23601a0..8dcdf6f 100644
 -        funcs = discover_functions(img, code, extra_seeds=[img.entry]).functions
 +        funcs = discover_functions(img, code, extra_seeds=seeds).functions
          fset = "discovered"
++    backend_c.LIVE_IMM.clear()                              # MEGAMIX-LIVEIMM
++    backend_c.LIVE_IMM.update(p.get("translate.live_imm", []))
++    if backend_c.LIVE_IMM:
++        inside = {a for f in funcs.values() for a in f.addrs}
++        lost = sorted(a for a in backend_c.LIVE_IMM if a not in inside)
++        if lost:
++            raise SystemExit("[translate] live_imm: not in a translated function: %s" % ", ".join("%08x" % a for a in lost))
++        say("%d constants are read from the program image at run time" % len(backend_c.LIVE_IMM))
 +    from ps2rc import backend_c as _be                      # MEGAMIX-ESCAPE
 +    _be.JAL_ESCAPES.clear()
 +    callers = {}

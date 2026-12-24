@@ -53,6 +53,16 @@ psp_module = "PS2RC"                       # the PSP module name
 [translate]                                # ps2rc/pipeline/translate.py
 variant = "v0"                             # v0 = exact everywhere (start here); v4 / v5s1..v5s4 / v5s4y2 = ABI mode
 unit = "main"                              # base name of the generated units
+# MEGAMIX-LIVEIMM: the lui/addiu pairs that the MEGAMIX launcher writes with addresses that move with the number of songs
+live_imm = [0x0012f7b8, 0x0012f7c0, 0x0012f828, 0x0012f830, 0x0012f848, 0x0012f84c,
+            0x0012f868, 0x0012f86c, 0x0012f888, 0x0012f88c, 0x0012f8a8, 0x0012f8ac,
+            0x0012f8c8, 0x0012f8cc, 0x0012f8e8, 0x0012f8ec, 0x0014d210, 0x0014d214,
+            0x0018cfc0, 0x0018cfc4, 0x00190ca4, 0x00190ca8, 0x001dd110, 0x001dd120,
+            0x001dd17c, 0x001dd180, 0x001dd520, 0x001dd530, 0x001dd580, 0x001dd588,
+            0x001df234, 0x001df23c, 0x001df294, 0x001df29c, 0x001df414, 0x001df41c,
+            0x001df46c, 0x001df474]
+no_pointers = [[0x00803780, 0x00944700]]   # the launcher's tables (disc positions, file lists): other in every image
+loaded_later = [[0x007fb140, 0x007ff8dc]]             # the play preview: read from its file, not part of the image
 seeds = "runtime_syms.txt"   # MEGAMIX: the runtime's function symbols + sizes (in this pack)
 # functions = "{work}/functions.pkl"       # a function set saved once (omitted: discovery runs from the entry point)
 # non_abi = "{work}/non_abi.json"          # functions translated exact in ABI mode ({"exact_starts": {...}})

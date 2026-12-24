@@ -26,7 +26,7 @@ Testado em um PS Vita real, com o MEGAMIX.
 | Carregamento em segundo plano | funciona; as trocas de tela quase não param mais (engasgos isolados de menos de 0,1 s) |
 | Salvar pontuações com o MEGAMIX | funciona; no modo FREE, também depois de cada música (com o AUTOSAVE do jogo ligado; leva menos de 2 s, com a tela fluida) |
 | Áudio com atraso reduzido (MEGAMIX e port) | funciona |
-| Músicas de outros discos (MEGAMIX) | funciona com músicas escolhidas do PREMIUM BEST, mas ainda não pelo `instalar.py`; os outros discos não foram testados |
+| Músicas de outros discos (MEGAMIX) | funciona, sem gerar outro VPK ([como fazer](#músicas-dos-seus-outros-discos)); testado com o PREMIUM BEST, os outros discos ainda não |
 | VPK com os arquivos do mod dentro: no Vita, só ele e a ISO | funciona |
 | Compilar do zero só com este repositório | funciona: `instalar.py` (veja abaixo) |
 
@@ -95,7 +95,37 @@ registro da sessão. Os arquivos extraídos em `ux0:data/BM16/disc/` também ser
 Tudo fica em `C:/iidx16vita` (mude com `--pasta`). **Não publique nada dessa pasta, nem o VPK**: tudo é feito do seu disco. Para usar
 ícones seus na tela inicial, coloque uma pasta `sce_sys` nela.
 
-### O que há no repositório
+## Músicas dos seus outros discos
+
+O jogo aceita músicas dos seus outros discos de *beatmania IIDX* de PS2 sem compilar nada: o conversor lê a ISO, você escolhe
+as músicas e ele cria a pasta `musicas`, que vai para `ux0:data/BM16/` no Vita.
+
+**Você precisa de:** o VPK feito com esta versão (os anteriores não leem a pasta), Python 3.11 ou mais novo, uns 5 GB livres
+no PC, a ISO do EMPRESS e a do outro disco, em cópias exatas. Basta um arquivo:
+[`converter_musicas.py`](converter_musicas.py) (em inglês, [`song_converter.py`](song_converter.py)).
+
+```
+python3 converter_musicas.py
+```
+
+Ele pergunta tudo: a ISO do EMPRESS, a ISO do disco, os números das músicas e a letra do Vita ligado no USB (VitaShell). Em
+uma linha só:
+
+```
+python3 converter_musicas.py --empress "C:/caminho/EMPRESS.iso" --disco "C:/caminho/PREMIUM BEST.iso" --musicas 86 94 --vita G:
+```
+
+- **Somar músicas:** rode de novo e digite só os números novos. As escolhidas antes continuam, também as de outros discos.
+- **Tirar músicas:** responda `n` quando ele perguntar se mantém as já escolhidas e digite as que ficam (ou use `--recomecar`).
+- **Voltar ao normal:** apague a pasta `ux0:data/BM16/musicas`. Os saves não são tocados.
+- **Onde ele trabalha:** na pasta `iidx16musicas`, no disco onde o conversor está (mude com `--pasta`). Não a apague: ela guarda
+  as suas escolhas. Só `megamix/base` (4,3 GB) pode ser apagada; ela é refeita quando precisar.
+
+São reconhecidos: 3rd a 10th style, IIDX RED, HAPPY SKY, DistorteD, GOLD, DJ TROOPERS, PREMIUM BEST e beatmania USA. Se a pasta
+estiver incompleta ou for de outra versão, o jogo avisa e abre só com as músicas do EMPRESS; `songs_folder=0` no `ps2rc.cfg`
+faz o mesmo. **As músicas convertidas são feitas dos seus discos: não as publique nem as passe adiante.**
+
+## O que há no repositório
 
 | Pasta | Conteúdo |
 |---|---|
@@ -104,7 +134,8 @@ Tudo fica em `C:/iidx16vita` (mude com `--pasta`). **Não publique nada dessa pa
 | `packs/SLPM-55221_MEGAMIX/` | suporte ao mod: vídeos, VU1, sons, opções, quick retry |
 | `instalar.py` | do disco até o VPK |
 | `tools/megamix/` | o runtime do MEGAMIX que o port espera (código MIT, já compilado; [por quê](tools/megamix/LEIAME.md)) |
-| `tools/musicas/` | código que extrai músicas escolhidas dos seus outros discos de IIDX |
+| `converter_musicas.py`, `song_converter.py` | o conversor de músicas, em português e em inglês |
+| `tools/musicas/` | as partes do conversor; `montar.py` gera os dois arquivos acima |
 | `tools/check_no_game_data.py` | recusa arquivos feitos a partir do jogo; roda a cada envio |
 
 ## Créditos

@@ -3,12 +3,12 @@
 | Where | Component | Licence |
 |---|---|---|
 | `packs/SLPM-55221_MEGAMIX/src/mpeg2*.c`, `mpeg2*.h`, `vlc.h`, `attributes.h` | [libmpeg2](https://github.com/komh/libmpeg2-os2) 0.5.1, changed for this port | GPL v2 or later (`COPYING.libmpeg2`) |
-| `packs/SLPM-55221_MEGAMIX/src/mmx_menu_settings.h`, `mmx_customize_settings.h`, `runtime_syms.txt`; `tools/megamix/runtime/` (built) | [EMPRESS MEGAMIX](https://github.com/marysiamzawka/empress-megamix) | MIT (below) |
+| `packs/SLPM-55221_MEGAMIX/src/mmx_menu_settings.h`, `mmx_customize_settings.h`, `runtime_syms.txt`; `tools/megamix/runtime/` (built), also inside `converter_musicas.py` and `song_converter.py` | [EMPRESS MEGAMIX](https://github.com/marysiamzawka/empress-megamix) | MIT (below) |
 | `packs/SLPM-55221_v1.02/src/iop_rt*.h` | PS2RC | PS2RC License (`LICENSE`) |
 | `patches/` (`hle/vita/vita_font.h`) | glyphs of DejaVu Sans Mono | Bitstream Vera / DejaVu licence |
 | not included, needed to build | [vitaGL](https://github.com/Rinnegatamante/vitaGL) (LGPL v3), [vitaShaRK](https://github.com/Rinnegatamante/vitaShaRK), [SceShaccCgExt](https://github.com/bythos14/SceShaccCgExt), [math-neon](https://github.com/andrepuschmann/math-neon), [VitaSDK](https://vitasdk.org) | their own |
 
-This repository distributes source code only, except for `tools/megamix/runtime/`: a build of the MEGAMIX code
+This repository distributes source code only, except for `tools/megamix/runtime/` (and its copy in the two song converters): a build of the MEGAMIX code
 (see `tools/megamix/LEIAME.md`).
 
 ## EMPRESS MEGAMIX
