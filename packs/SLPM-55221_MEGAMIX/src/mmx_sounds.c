@@ -88,3 +88,44 @@ HLE_FN(mmx_sounds_head)
     if (n > 0 && !copy_down(0x757600u + (ARG(2) << 15), ARG(0), (uint32_t)n)) { fn_00140120__guest(c); return; }
     RET(0);
 }
+
+/* MEGAMIX-SNDROOM: the sound area (0x708000 bytes, *GP-31620) after a song. The game asks for it before the song's pictures are
+ * unloaded; the MEGAMIX runtime frees the animations first, but only the ones it had to load in pieces. A song with a big one in
+ * one piece (Attack No.3: 5.5 + 4.2 MB) left no room: the area was at address 0, the result's sounds were read over the game's own
+ * variables and the screen stayed black. Here: when the game gets nothing, the biggest container goes (the unload that follows
+ * would drop it anyway; the runtime's own function, and the slot is cleared as the runtime does) and the game asks again. */
+void fn_0013a420__guest(R5900Ctx *c);
+void rc_dispatch(R5900Ctx *c, uint32_t a);
+#define SND_AREA 0x2AD06Cu
+static uint32_t heap_bytes(uint32_t p)                     /* the size of an allocation, 0 when p is not one */
+{
+    uint32_t obj = gw(0x2AD000), head = obj && obj < HLE_RAM_SIZE - 16 ? gw(obj + 8) : 0, a = head + 0x48;
+    if (!head || head >= HLE_RAM_SIZE - 0x100) return 0;
+    for (int n = 0; a && a < HLE_RAM_SIZE - 24 && n < 4096; n++, a = gw(a + 8)) if (gw(a) == p && gw(a + 4)) return gw(a + 4);
+    return 0;
+}
+HLE_FN(mmx_sound_room)
+{
+    uint32_t big = ARG(0), jal = gw(0x135830), n = gw(0x2AD030);
+    uint64_t ra = c->r[31].d[0];
+    fn_0013a420__guest(c);
+    if (big || jal >> 26 != 3) return;
+    for (int k = 0; k < 8 && !gw(SND_AREA); k++) {
+        uint32_t best = 0, size = 0;
+        for (uint32_t i = 0; i < n && i < 64; i++) {
+            uint32_t e = 0x34AA80u + i * 0x228u, b = gw(e), s = b ? heap_bytes(b) : 0;
+            if (s > size) { size = s; best = e; }
+        }
+        if (!best) break;
+        LOG("pack: MEGAMIX-SNDROOM: no room for the sounds after the song: container %u (%u KB) unloaded first\n", gw(best + 0x210), size >> 10);
+        c->r[4].d[0] = (uint64_t)(int64_t)(int32_t)gw(best);
+        rc_dispatch(c, (jal & 0x3FFFFFFu) << 2);
+        for (int i = 0; i < 4; i++) sw_(best + 4 * i, 0);
+        sw_(best + 0x214, 0);
+        sw_(best + 0x218, 0);
+        c->r[4].d[0] = 0;
+        fn_0013a420__guest(c);
+    }
+    c->r[31].d[0] = ra;
+    if (!gw(SND_AREA)) LOG("pack: MEGAMIX-SNDROOM: still no room for the sounds\n");
+}

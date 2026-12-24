@@ -228,6 +228,9 @@ HOOK(0012fc30, mmx_tile)
 HOOK(00140840, mmx_sounds_copy)
 HOOK(00140120, mmx_sounds_head)
 
+/* ==== MEGAMIX-SNDROOM: the sound area after a song with big animations (src/mmx_sounds.c) ==== */
+HOOK(0013a420, mmx_sound_room)
+
 /* ==== MEGAMIX-FASTSAVE: the save's checksums and packing in native code (src/mmx_save.c) ==== */
 HOOK(007ec048, mmx_cp_crc)
 HOOK(007ec0b8, mmx_cp_crc_full)
